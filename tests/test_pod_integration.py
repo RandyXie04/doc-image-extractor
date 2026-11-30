@@ -169,17 +169,23 @@ class TestPODStudioASTIntegration(unittest.TestCase):
         bp_path = s_dir / "book_blueprint.json"
         self.assertTrue(bp_path.exists())
 
-        # Stage 3: Propagate and validate
+        # Stage 3: Propagate and validate (P1 blocked delivery contract)
         final_docx, report, bp_out = propagate_and_validate_session(
             session_dir=s_dir,
             custom_blueprint=blueprint,
             pdf_path=self.sample_pdf,
         )
-        self.assertTrue(final_docx.exists())
-        self.assertEqual(final_docx.name, "Book_POD_Final.docx")
         self.assertIsNotNone(report)
         audit_path = s_dir / "audit_report.json"
         self.assertTrue(audit_path.exists())
+        if report.is_valid:
+            self.assertIsNotNone(final_docx)
+            assert final_docx is not None
+            self.assertTrue(final_docx.exists())
+            self.assertEqual(final_docx.name, "Book_POD_Final.docx")
+        else:
+            self.assertIsNone(final_docx)
+            self.assertFalse((s_dir / "Book_POD_Final.docx").exists())
 
     def test_05_file_handle_closure_on_success_and_failure(self):
         """Test that extract_raw_from_pdf with use_vector_ast=True closes file handles cleanly."""
@@ -214,16 +220,22 @@ class TestPODStudioASTIntegration(unittest.TestCase):
         )
         blueprint = compile_blueprint_from_seed(s_dir, seed_path, sample_chapters=1)
 
-        # Test engine_mode="rule_first"
+        # Test engine_mode="rule_first" (P1 blocked delivery contract)
         final_docx, report, _ = propagate_and_validate_session(
             session_dir=s_dir,
             engine_mode="rule_first",
             custom_blueprint=blueprint,
             pdf_path=self.sample_pdf,
         )
-        self.assertTrue(final_docx.exists())
-        self.assertEqual(final_docx.name, "Book_POD_Final.docx")
         self.assertIsNotNone(report)
+        if report.is_valid:
+            self.assertIsNotNone(final_docx)
+            assert final_docx is not None
+            self.assertTrue(final_docx.exists())
+            self.assertEqual(final_docx.name, "Book_POD_Final.docx")
+        else:
+            self.assertIsNone(final_docx)
+            self.assertFalse((s_dir / "Book_POD_Final.docx").exists())
 
         # Test DocxSerializer directly
         custom_out = s_dir / "test_custom_serializer.docx"

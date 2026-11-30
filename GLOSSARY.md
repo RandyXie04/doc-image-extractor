@@ -83,15 +83,15 @@ The discrete unit-level Markdown slicing mechanism (`src/pod_studio/section_ast.
 
 ### Deterministic Completion Gatekeeper (確定性驗收閘門 / PodValidator)
 
-The non-probabilistic validator (`src/pod_studio/pod_validator.py`) enforcing character conservation (flowcheck), required semantic badges, circled number sequence continuity, and Word custom style whitelist legality before Pandoc compilation.
+The non-probabilistic validator (`src/pod_studio/pod_validator.py`) enforcing pre-delivery verification on both Section ASTs and the final `.docx` DOM (interleaving `<w:p>` and `<w:tbl>` in document order) with zero-tolerance CJK/alphanumeric skeleton conservation (`delete`/`replace` -> ERROR, `autojunk=False`), required semantic badges, circled number sequence continuity, missing-glyph (`【缺字】` -> `\uE000`) warnings, and `word/styles.xml` whitelist legality.
 
 ### Visual Fallback Repair (VLM 視覺多模態局部修復)
 
-The repair strategy (`src/pod_studio/visual_fallback_repair.py`) targeting anomalous or corrupted section slices by taking 150 DPI page snapshots and prompting Vision Language Models (VLM) for multimodal structure and glyph reconstruction.
+The repair strategy (`src/pod_studio/visual_fallback_repair.py`) targeting anomalous section slices by taking 150 DPI page snapshots and prompting Vision Language Models (VLM) strictly for structural badge recovery (`prepend_badge`) and paragraph style tagging (`IndexTagging`), prohibiting any rewriting of body text characters.
 
 ### Propagation Engine (狀態機擴散引擎)
 
-The high-speed, zero-API-cost local state machine (`src/pod_studio/propagation_engine.py`) that executes regex matching, badge injection, and Pandoc custom style annotations (`::: {custom-style="..."}`) across section AST workspaces.
+The local propagation engine (`src/pod_studio/propagation_engine.py`) supporting deterministic offline `rule_first` execution (zero-model state machine where unmatched paragraphs retain their original/Normal style) and explicit `hybrid_ai` mode that invokes a configured LLM only for unclassified paragraphs or missing badges.
 
 ### Founder Bookmaker Repair (方正書版亂碼修復)
 
@@ -129,13 +129,13 @@ Decoupled Tkinter-based Windows native File Open / Save As dialog bridge (`src/s
 
 UI paradigm separating Publisher Editor Mode (focus on drag-and-drop, interactive crop sliders, Word template styling, native file dialogs) from Developer Debug Mode (GPU metrics, raw logs, AST outlines, font table inspection).
 
-### Dual-Engine POD Pipeline (POD 雙軌擴散策略)
+### Dual-Engine POD Pipeline (POD 三模擴散策略)
 
-The third-stage execution architecture in POD Studio providing a parameter-driven choice between high-speed zero-token state machine propagation (`PropagationEngine` with localized VLM fallback) and multimodal few-shot visual infilling (`SecureVLMContinuationEngine`), while converging on a unified AST representation, `DocxSerializer`, and `PodValidator` defensive gatekeeper.
+The third-stage execution architecture in POD Studio providing a parameter-driven choice across three explicit modes: `rule_first` (100% offline zero-model deterministic state machine), `hybrid_ai` (deterministic rules plus explicit LLM classification for unmatched paragraphs), and `vlm_continuation` (single/dual-page visual IndexTagging without text regeneration), all converging on a unified AST representation, `DocxSerializer`, and `PodValidator` defensive gatekeeper.
 
 ### DocxSerializer (OpenXML 高精度序列化深模組)
 
-A high-depth encapsulation module (`src/pod_studio/docx_writer.py`) providing a minimalistic single-call interface (`render_sections_to_docx`) that isolates python-docx and OpenXML DOM mutations, Pandoc custom-style block translations (`::: {custom-style="..."}`), image scaling, and table alignment across pipeline channels.
+A high-depth encapsulation module (`src/pod_studio/docx_writer.py`) providing `render_sections_to_docx` and `merge_styles_from_template` (safe `w:name`-based style merging with `styleId` conflict remapping, recursive `basedOn`/`link` closure, and cross-doc `numPr` stripping) alongside multi-image inline rendering (`{width=XX%}`), inline `<sup>`/`<sub>` runs, deterministic built-in style alias resolution, and strict error reporting.
 
 ### Strict TypeScript Contract Layer (前端嚴格型別契約層)
 
@@ -167,11 +167,11 @@ Global asynchronous concurrency lock (`get_gpu_semaphore()` in `src/web/dependen
 
 ### Dual-Mode File Delivery Loop (檔案交付雙模閉環)
 
-Artifact delivery mechanism (`window.toolbox.nativeSave` in `src/web/static/js/output.js` and `/api/native_save_file` in `src/web/routers/tools_router.py`) that invokes native Windows Save-As dialogs for local sessions while requiring an HTTP download endpoint (`fallbackUrl`) for seamless fallback on remote LAN browsers.
+Artifact delivery mechanism (`window.toolbox.nativeSave` in `src/web/static/js/output.js` and `/api/native_save_file` in `src/web/routers/tools_router.py`) that invokes native Windows Save-As dialogs for local sessions while falling back to HTTP downloads (`fallbackUrl`) for remote LAN browsers. When the backend returns HTTP 409/422 for a gatekeeper-blocked final deliverable, `nativeSave` surfaces the block reason in place without triggering `fallbackUrl` navigation; audit reports and raw/seed drafts remain unblocked.
 
 ### Zero Silent Fallback Policy (零靜默降級政策)
 
-Strict execution and schema invariant across core pipelines and web APIs, mandating explicit failure exceptions instead of unannounced downgrades, silent truncation, or placeholder strings: (1) schema validation rejects undeclared fields via Pydantic v2 `extra="forbid"` in extraction contracts (`StrictContractModel` in `src/extraction/contracts.py`) and web API models (`StrictApiSchema` in `src/web/schemas.py`); (2) model availability failures raise immediate exceptions in `src/utils/ollama_client.py`; and (3) VLM multimodal failures in POD Studio (`src/pod_studio/visual_fallback_repair.py` and `src/pod_studio/vlm_continuation_engine.py`) immediately raise `RuntimeError` rather than silently emitting `<!-- VLM_FAIL -->` HTML comments or raw prompt strings.
+Strict execution and schema invariant across core pipelines and web APIs, mandating explicit failure exceptions instead of unannounced downgrades, silent truncation, or placeholder strings: (1) schema validation rejects undeclared fields via Pydantic v2 `extra="forbid"` in extraction contracts (`StrictContractModel` in `src/extraction/contracts.py`) and web API models (`StrictApiSchema` in `src/web/schemas.py`); (2) model availability failures raise immediate exceptions in `src/utils/ollama_client.py` and `hybrid_ai` / `vlm_continuation` POD modes (`rule_first` remains 100% offline deterministic); (3) missing custom styles or broken/missing images in `DocxSerializer` and VLM multimodal failures in `src/pod_studio/visual_fallback_repair.py` and `src/pod_studio/vlm_continuation_engine.py` immediately raise `RuntimeError` rather than silently ignoring errors or emitting placeholder comments.
 
 ### In-Memory Task Event Broadcaster (記憶體任務事件廣播器 / `TaskEventBroadcaster`)
 
@@ -183,11 +183,11 @@ Unidirectional HTTP streaming endpoints (`/api/tasks/{task_id}/events`, `/api/oc
 
 ### Pipeline State Handoff (主流程跨階無縫串接)
 
-The automated transition mechanism (`/api/pod/handoff_from_ocr` in `src/web/routers/pod_router.py`) bridging Step 1 (Full-auto OCR/Vector manuscript reconstruction) directly to Step 2 (POD Studio custom styling), automatically cloning `Book_seed.docx` and `source_book.pdf` into dedicated `pod_workspaces/{session_id}` directories without requiring manual file download and re-upload.
+The automated transition mechanism (`/api/pod/handoff_from_ocr` in `src/web/routers/pod_router.py`) bridging Step 1 (Full-auto OCR/Vector manuscript reconstruction) directly to Step 2 (POD Studio custom styling), cloning `Book_raw.docx`, `Book_seed.docx`, `Book_raw.md` (when present), and `source_book.pdf` into dedicated `pod_workspaces/{session_id}` directories, and routing vector PDFs vs scanned OCR drafts via `is_vector_pdf()`.
 
 ### Interactive Audit Inspector (互動式審計檢視器 / `AuditReportVisualizer`)
 
-Client-side diagnostic interface in `src/web/static/pod_studio.html` visualizing `audit_report.json` quality gates: provides real-time traffic-light filtering (🔴 Red / 🟡 Yellow / 🟢 Green tabs), accordion-based section inspections, and boundary resilience against malformed or empty reports.
+Client-side diagnostic interface in `src/web/static/pod_studio.html` visualizing `audit_report.json` quality gates governed by the `PodSectionAuditItem` (`StrictApiSchema`) contract: provides real-time lowercase `traffic_light` filtering (`red` / `yellow` / `green` tabs), `title`, `char_count`, `paragraph_count`, and per-section `violations` inspection with boundary resilience against malformed or empty reports.
 
 ### Sub-Router Modular Architecture (子路由模組化架構)
 

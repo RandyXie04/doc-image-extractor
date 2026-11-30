@@ -155,15 +155,22 @@
                     <label class="choice" id="engineModeRuleCard">
                         <input type="radio" name="engineMode" value="rule_first" checked>
                         <div>
-                            <span class="choice-title">狀態機擴散 (推薦)</span>
-                            <span class="hint" style="display: block; margin-top: 2px;">零 Token 成本，秒級全書擴散，僅在轉曲徽標遺失時調度局部 VLM 補字。</span>
+                            <span class="choice-title">狀態機擴散（純離線推薦）</span>
+                            <span class="hint" style="display: block; margin-top: 2px;">100% 離線確定性規則，零 Token 成本，不呼叫任何 LLM/VLM 模型。</span>
+                        </div>
+                    </label>
+                    <label class="choice" id="engineModeHybridCard">
+                        <input type="radio" name="engineMode" value="hybrid_ai">
+                        <div>
+                            <span class="choice-title">混合 AI 輔助擴散</span>
+                            <span class="hint" style="display: block; margin-top: 2px;">規則優先，對未命中段落與遺失徽標調度指定 LLM/VLM 模型進行樣式與徽標推論。</span>
                         </div>
                     </label>
                     <label class="choice" id="engineModeVlmCard">
                         <input type="radio" name="engineMode" value="vlm_continuation">
                         <div>
                             <span class="choice-title">多模態視覺接續</span>
-                            <span class="hint" style="display: block; margin-top: 2px;">複雜多欄圖文專用，對照原版 PDF 頁面截圖，調度 Gemini 或 Ollama 進行整稿。</span>
+                            <span class="hint" style="display: block; margin-top: 2px;">複雜多欄圖文專用，對照原版 PDF 頁面截圖，調度 Gemini 或 Ollama 進行視覺索引標記。</span>
                         </div>
                     </label>
                 </div>
@@ -338,26 +345,39 @@
             }
         };
 
+        const modelSelectRow = document.getElementById("modelSelectRow");
         const engineModeRadios = document.querySelectorAll('input[name="engineMode"]');
         function getSelectedEngineMode() {
             const checked = document.querySelector('input[name="engineMode"]:checked');
             return checked ? checked.value : "rule_first";
         }
 
+        function syncEngineModeUI() {
+            const mode = getSelectedEngineMode();
+            if (mode === "vlm_continuation") {
+                modelSelectRow.style.display = "block";
+                maxSectionsRow.style.display = "block";
+                vlmModelHint.style.display = "block";
+                vlmModelHint.textContent = "對照原版 PDF 頁面截圖，調度 Gemini 或 Ollama 視覺多模態模型完成全書各單元接續整稿。";
+                propagateBtn.textContent = "啟動多模態接續與硬性驗收";
+            } else if (mode === "hybrid_ai") {
+                modelSelectRow.style.display = "block";
+                maxSectionsRow.style.display = "none";
+                vlmModelHint.style.display = "block";
+                vlmModelHint.textContent = "未命中確定性規則的模糊段落或遺失徽標單元，將以此模型呼叫進行自訂樣式與徽標推論（服務未啟將回報錯誤）。";
+                propagateBtn.textContent = "執行混合 AI 擴散與驗收";
+            } else {
+                modelSelectRow.style.display = "none";
+                maxSectionsRow.style.display = "none";
+                vlmModelHint.style.display = "none";
+                propagateBtn.textContent = "執行純離線狀態機擴散與驗收";
+            }
+        }
+
         engineModeRadios.forEach(radio => {
-            radio.onchange = () => {
-                const mode = getSelectedEngineMode();
-                if (mode === "vlm_continuation") {
-                    maxSectionsRow.style.display = "block";
-                    vlmModelHint.textContent = "對照原版 PDF 頁面截圖，調度 Gemini 或 Ollama 視覺多模態模型完成全書各單元接續整稿。";
-                    propagateBtn.textContent = "啟動多模態接續與硬性驗收";
-                } else {
-                    maxSectionsRow.style.display = "none";
-                    vlmModelHint.textContent = "未命中確定性規則的模糊段落或遺失徽標單元，將以此模型批次呼叫進行自訂樣式預測與補字。";
-                    propagateBtn.textContent = "執行全書智慧擴散與驗收";
-                }
-            };
+            radio.onchange = syncEngineModeUI;
         });
+        syncEngineModeUI();
 
         // 階段一：學習範本特徵並編譯藍圖
         compileBlueprintBtn.onclick = async () => {
@@ -458,7 +478,9 @@
             propagateBtn.disabled = true;
             propagateBtn.textContent = engineMode === "vlm_continuation"
                 ? "正在啟動多模態視覺接續排版並校驗…"
-                : "正在批量擴散並執行 CJK 骨架校驗…";
+                : (engineMode === "hybrid_ai"
+                    ? "正在執行混合 AI 擴散並校驗 CJK 骨架…"
+                    : "正在執行純離線狀態機擴散與 CJK 骨架校驗…");
             stage2Result.style.display = "none";
 
             const selectedModel = vlmModelSelect.value === "custom"
@@ -468,7 +490,9 @@
             const formData = new FormData();
             formData.append("session_id", currentSessionId);
             formData.append("engine_mode", engineMode);
-            formData.append("model", selectedModel);
+            if (engineMode === "hybrid_ai" || engineMode === "vlm_continuation") {
+                formData.append("model", selectedModel);
+            }
 
             if (engineMode === "vlm_continuation" && vlmMaxSections.value.trim()) {
                 formData.append("max_continuation_sections", vlmMaxSections.value.trim());
@@ -484,10 +508,14 @@
                 if (!res.ok) throw new Error(data.detail || "擴散與驗收失敗");
 
                 const summary = data.audit_summary || { green_count: 0, yellow_count: 0, red_count: 0 };
-                const isValid = data.is_valid;
+                const isValid = Boolean(data.is_valid);
                 const headClass = isValid ? "is-ok" : "is-flagged";
-                const statusTitle = isValid ? "驗收合格 (PASS)" : "需人工複查 (FLAGGED)";
-                const modeLabel = engineMode === "vlm_continuation" ? "多模態視覺全段接續" : "高效狀態機擴散";
+                const statusTitle = isValid ? "驗收合格 (PASS)" : "驗收未通過 · 已阻斷完稿交付 (BLOCKED)";
+                const modeLabel = engineMode === "vlm_continuation"
+                    ? `多模態視覺接續 · ${toolbox.escape(selectedModel)}`
+                    : (engineMode === "hybrid_ai"
+                        ? `混合 AI 輔助擴散 · ${toolbox.escape(selectedModel)}`
+                        : "純離線狀態機擴散 · 0-Token");
 
                 const docxName = data.final_docx_name || 'Book_POD_Final.docx';
                 const mdName = 'Book_POD_Final.md';
@@ -501,32 +529,13 @@
                 const mdUrl = `/api/pod/download/${currentSessionId}/${mdName}`;
                 const auditUrl = `/api/pod/download/${currentSessionId}/${auditName}`;
 
-                stage2Result.style.display = "block";
-                stage2Result.innerHTML = `
-                    <div class="result" id="resultCard">
-                        <div class="result-head ${headClass}">
-                            <span>${statusTitle}</span>
-                            <span class="hint">${modeLabel} · ${toolbox.escape(selectedModel)}</span>
-                        </div>
+                const blockedBannerHtml = isValid ? "" : `
+                    <div class="alert alert-danger" role="alert" style="margin: 0.75rem 0;">
+                        <div class="alert-title">⛔ 交付閘門已阻斷完稿輸出</div>
+                        檢出 ${summary.red_count || 0} 篇紅燈違規（掉字、擅自改寫、非法樣式或缺失必備徽標），系統未產出最終 Word／Markdown 完稿。請檢視下方審計明細或下載 <code>audit_report.json</code> 修正後重新執行。
+                    </div>`;
 
-                        <div class="stat-row">
-                            <div class="stat is-ok">
-                                <strong>${summary.green_count}</strong>
-                                <span>骨架 100% 守恆篇章</span>
-                            </div>
-                            <div class="stat is-warn">
-                                <strong>${summary.yellow_count}</strong>
-                                <span>視覺補字篇章</span>
-                            </div>
-                            <div class="stat is-bad">
-                                <strong>${summary.red_count}</strong>
-                                <span>格式 / 掉字攔截篇章</span>
-                            </div>
-                        </div>
-
-                        ${buildAuditVisualizerHtml(data.audit_report, summary, isValid)}
-
-                        <ul class="result-files">
+                const deliverableFilesHtml = isValid ? `
                             <li>
                                 <div>
                                     <span class="file-name">${toolbox.escape(docxName)}</span>
@@ -540,7 +549,37 @@
                                     <span class="file-desc">Markdown 文件</span>
                                 </div>
                                 <button type="button" class="btn btn-secondary btn-sm" id="saveMdBtn">${toolbox.DOWNLOAD_ICON}另存 Markdown</button>
-                            </li>
+                            </li>` : "";
+
+                stage2Result.style.display = "block";
+                stage2Result.innerHTML = `
+                    <div class="result" id="resultCard">
+                        <div class="result-head ${headClass}">
+                            <span>${statusTitle}</span>
+                            <span class="hint">${modeLabel}</span>
+                        </div>
+
+                        ${blockedBannerHtml}
+
+                        <div class="stat-row">
+                            <div class="stat is-ok">
+                                <strong>${summary.green_count}</strong>
+                                <span>骨架 100% 守恆篇章</span>
+                            </div>
+                            <div class="stat is-warn">
+                                <strong>${summary.yellow_count}</strong>
+                                <span>警告／缺字標記篇章</span>
+                            </div>
+                            <div class="stat is-bad">
+                                <strong>${summary.red_count}</strong>
+                                <span>格式／掉字攔截篇章</span>
+                            </div>
+                        </div>
+
+                        ${buildAuditVisualizerHtml(data.audit_report, summary, isValid)}
+
+                        <ul class="result-files">
+                            ${deliverableFilesHtml}
                             <li>
                                 <div>
                                     <span class="file-name">${toolbox.escape(auditName)}</span>
@@ -551,23 +590,29 @@
                         </ul>
                     </div>`;
 
-                document.getElementById('saveDocxBtn').onclick = (ev) => toolbox.nativeSave({
-                    sourcePath: docxSource,
-                    filename: docxName,
-                    button: ev.currentTarget,
-                    fallbackUrl: docxUrl,
-                    mountEl: document.getElementById('resultCard'),
-                    label: 'Word (.docx)'
-                });
+                const saveDocxBtn = document.getElementById('saveDocxBtn');
+                if (saveDocxBtn) {
+                    saveDocxBtn.onclick = (ev) => toolbox.nativeSave({
+                        sourcePath: docxSource,
+                        filename: docxName,
+                        button: ev.currentTarget,
+                        fallbackUrl: docxUrl,
+                        mountEl: document.getElementById('resultCard'),
+                        label: 'Word (.docx)'
+                    });
+                }
 
-                document.getElementById('saveMdBtn').onclick = (ev) => toolbox.nativeSave({
-                    sourcePath: mdSource,
-                    filename: mdName,
-                    button: ev.currentTarget,
-                    fallbackUrl: mdUrl,
-                    mountEl: document.getElementById('resultCard'),
-                    label: 'Markdown (.md)'
-                });
+                const saveMdBtn = document.getElementById('saveMdBtn');
+                if (saveMdBtn) {
+                    saveMdBtn.onclick = (ev) => toolbox.nativeSave({
+                        sourcePath: mdSource,
+                        filename: mdName,
+                        button: ev.currentTarget,
+                        fallbackUrl: mdUrl,
+                        mountEl: document.getElementById('resultCard'),
+                        label: 'Markdown (.md)'
+                    });
+                }
 
                 document.getElementById('saveAuditBtn').onclick = (ev) => toolbox.nativeSave({
                     sourcePath: auditSource,
@@ -579,16 +624,14 @@
                 });
 
                 stepIndicator2.className = "step-tab completed";
-                toolbox.notify('全書樣式擴散與驗收完成', isValid ? 'success' : 'warning');
+                toolbox.notify(isValid ? '全書樣式擴散與驗收完成' : '驗收未通過，已阻斷完稿交付', isValid ? 'success' : 'error');
             } catch (err) {
                 stage2Result.style.display = "block";
                 stage2Result.innerHTML = toolbox.errorPanel('階段二樣式擴散失敗', err.message);
                 toolbox.notify('樣式擴散失敗: ' + err.message, 'error');
             } finally {
                 propagateBtn.disabled = false;
-                propagateBtn.textContent = engineMode === "vlm_continuation"
-                    ? "啟動多模態接續與硬性驗收"
-                    : "執行全書智慧擴散與驗收";
+                syncEngineModeUI();
             }
         };
 
@@ -607,14 +650,28 @@
             let itemsHtml = '';
             if (sectionAudits.length > 0) {
                 itemsHtml = sectionAudits.map((sec, idx) => {
-                    const light = sec.traffic_light || (sec.violations && sec.violations.length > 0 ? 'red' : 'green');
+                    const vList = Array.isArray(sec.violations) ? sec.violations : [];
+                    const rawLight = String(sec.traffic_light || sec.status || '').toLowerCase();
+                    const light = (rawLight === 'green' || rawLight === 'yellow' || rawLight === 'red')
+                        ? rawLight
+                        : (vList.length > 0 ? 'red' : 'green');
                     const lightColor = light === 'green' ? 'var(--success)' : (light === 'yellow' ? 'var(--warning)' : 'var(--danger)');
                     const lightBg = light === 'green' ? 'var(--success-soft)' : (light === 'yellow' ? 'var(--warning-soft)' : 'var(--danger-soft)');
                     const lightBorder = light === 'green' ? 'var(--success)' : (light === 'yellow' ? 'var(--warning)' : 'var(--danger)');
-                    const vList = sec.violations || [];
                     const vBadge = vList.length > 0
                         ? `<span style="font-size:0.75rem; background:${lightColor}; color:var(--accent-fg); padding:2px 6px; border-radius:10px; font-weight:600;">${vList.length} 條違規</span>`
-                        : `<span style="font-size:0.75rem; color:var(--success); font-weight:600;">守恆 100%</span>`;
+                        : (light === 'red'
+                            ? `<span style="font-size:0.75rem; background:${lightColor}; color:var(--accent-fg); padding:2px 6px; border-radius:10px; font-weight:600;">紅燈異常</span>`
+                            : (light === 'yellow'
+                                ? `<span style="font-size:0.75rem; background:${lightColor}; color:var(--accent-fg); padding:2px 6px; border-radius:10px; font-weight:600;">黃燈警示</span>`
+                                : `<span style="font-size:0.75rem; color:var(--success); font-weight:600;">守恆 100%</span>`));
+
+                    const secTitle = sec.title || sec.section_title || sec.section_id || `第 ${idx + 1} 篇`;
+                    const charCount = sec.char_count ?? sec.raw_char_count ?? 0;
+                    const paraCount = sec.paragraph_count ?? 0;
+                    const secMsgHtml = sec.message
+                        ? `<div style="margin-top:4px; font-size:0.8rem; color:var(--text-secondary);">${toolbox.escape(sec.message)}</div>`
+                        : '';
 
                     let violationsDetailHtml = '';
                     if (vList.length > 0) {
@@ -628,7 +685,7 @@
                             <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none'">
                                 <div style="display:flex; align-items:center; gap:8px;">
                                     <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${lightColor};"></span>
-                                    <strong style="font-size:0.88rem;">${toolbox.escape(sec.title || sec.section_id || `第 ${idx+1} 篇`)}</strong>
+                                    <strong style="font-size:0.88rem;">${toolbox.escape(secTitle)}</strong>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px;">
                                     ${vBadge}
@@ -637,9 +694,10 @@
                             </div>
                             <div style="display:none; margin-top:6px;">
                                 <div style="font-size:0.8rem; color:var(--text-muted); display:flex; gap:16px;">
-                                    <span>字數: ${sec.char_count || 0}</span>
-                                    <span>段落數: ${sec.paragraph_count || 0}</span>
+                                    <span>字數: ${charCount}</span>
+                                    <span>段落數: ${paraCount}</span>
                                 </div>
+                                ${secMsgHtml}
                                 ${violationsDetailHtml}
                             </div>
                         </div>`;

@@ -61,22 +61,34 @@ class PodAuditSummary(StrictApiSchema):
     violations_count: int = Field(..., ge=0)
 
 
+class PodSectionAuditItem(StrictApiSchema):
+    section_id: str
+    title: str
+    traffic_light: Literal["green", "yellow", "red"]
+    status: Literal["GREEN", "YELLOW", "RED"]
+    char_count: int = Field(..., ge=0)
+    raw_char_count: int = Field(..., ge=0)
+    paragraph_count: int = Field(..., ge=0)
+    violations: List[Dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
+
+
 class PodPropagateResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
+    status: Literal["success", "blocked"] = "success"
     session_id: str
-    engine_mode: Literal["rule_first", "vlm_continuation"]
+    engine_mode: Literal["rule_first", "hybrid_ai", "vlm_continuation"]
     is_valid: bool
-    final_docx_name: str
+    final_docx_name: Optional[str] = None
     audit_summary: PodAuditSummary
     audit_report: Dict[str, Any]
 
 
 class PodVlmContinuationResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
+    status: Literal["success", "blocked"] = "success"
     session_id: str
     result: Dict[str, Any]
-    download_docx_url: str
-    download_md_url: str
+    download_docx_url: Optional[str] = None
+    download_md_url: Optional[str] = None
     audit_report_url: str
 
 
@@ -84,6 +96,16 @@ class RuleFirstPropagationPayload(StrictApiSchema):
     """Discriminated union branch for Rule-First deterministic propagation."""
     engine_mode: Literal["rule_first"] = "rule_first"
     session_id: str
+    blueprint_json: Optional[str] = None
+    manual_boundary_anchor: Optional[str] = None
+    manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
+
+
+class HybridAiPropagationPayload(StrictApiSchema):
+    """Discriminated union branch for Hybrid-AI propagation (rule + LLM/VLM)."""
+    engine_mode: Literal["hybrid_ai"] = "hybrid_ai"
+    session_id: str
+    model: str = "qwen3.5:4b"
     blueprint_json: Optional[str] = None
     manual_boundary_anchor: Optional[str] = None
     manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
@@ -101,7 +123,11 @@ class VlmContinuationPropagationPayload(StrictApiSchema):
 
 
 PropagationPayload = Annotated[
-    Union[RuleFirstPropagationPayload, VlmContinuationPropagationPayload],
+    Union[
+        RuleFirstPropagationPayload,
+        HybridAiPropagationPayload,
+        VlmContinuationPropagationPayload,
+    ],
     Field(discriminator="engine_mode"),
 ]
 

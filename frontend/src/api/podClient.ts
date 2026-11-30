@@ -59,7 +59,9 @@ export function buildPropagationFormData(
     fd.append("manual_boundary_idx", String(payload.manual_boundary_idx));
   }
 
-  if (payload.engine_mode === "vlm_continuation") {
+  if (payload.engine_mode === "hybrid_ai") {
+    fd.append("model", payload.model);
+  } else if (payload.engine_mode === "vlm_continuation") {
     fd.append("model", payload.model);
     if (
       typeof payload.max_continuation_sections === "number" &&

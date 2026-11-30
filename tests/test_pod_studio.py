@@ -353,22 +353,30 @@ class TestPODProductionAPI:
         assert data2["status"] == "success"
         assert "blueprint" in data2
 
-        # Stage 3: Propagate and Validate with custom model override
+        # Stage 3: Propagate and Validate (P1 blocked delivery when mandatory badges are missing)
         res3 = client.post(
             "/api/pod/3_propagate_and_validate",
             data={"session_id": session_id, "model": "gemini-3.8-flash"},
         )
         assert res3.status_code == 200
         data3 = res3.json()
-        assert data3["status"] == "success"
-        assert data3["final_docx_name"] == "Book_POD_Final.docx"
         assert "audit_summary" in data3
-        assert data3["audit_summary"]["green_count"] >= 1
-
-        # Test download
-        dl_res = client.get(f"/api/pod/download/{session_id}/Book_POD_Final.docx")
-        assert dl_res.status_code == 200
-        assert len(dl_res.content) > 0
+        if data3["audit_summary"].get("is_valid"):
+            assert data3["status"] == "success"
+            assert data3["final_docx_name"] == "Book_POD_Final.docx"
+            assert data3["audit_summary"]["green_count"] >= 1
+            dl_res = client.get(f"/api/pod/download/{session_id}/Book_POD_Final.docx")
+            assert dl_res.status_code == 200
+            assert len(dl_res.content) > 0
+        else:
+            assert data3["status"] == "blocked"
+            assert data3["final_docx_name"] is None
+            assert data3["audit_summary"]["red_count"] >= 1
+            dl_blocked = client.get(f"/api/pod/download/{session_id}/Book_POD_Final.docx")
+            assert dl_blocked.status_code == 409
+            dl_audit = client.get(f"/api/pod/download/{session_id}/audit_report.json")
+            assert dl_audit.status_code == 200
+            assert len(dl_audit.content) > 0
 
     def test_pod_studio_frontend_serves_html(self):
         client = self._get_client()

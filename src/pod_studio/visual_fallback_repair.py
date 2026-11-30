@@ -28,7 +28,7 @@ def render_page_crop(
     with fitz.open(str(pdf_path)) as doc:
         if page_num < 1 or page_num > len(doc):
             raise IndexError(f"Page {page_num} out of bounds (1..{len(doc)})")
-        page = doc[page_num - 1]
+        page: Any = doc[page_num - 1]
         page_rect = page.rect
 
         if bbox:
@@ -71,8 +71,9 @@ def build_vlm_repair_prompt(
         ])
 
     missing_notice = ""
-    if missing_badges:
-        missing_notice = f"\n自動化檢測發現此區塊可能缺少以下必備標籤：{', '.join([f'【{b}】' for b in missing_badges])}，請在原圖中核對並補回。\n"
+    filtered_badges = [b for b in (missing_badges or []) if b.strip() != "缺字"]
+    if filtered_badges:
+        missing_notice = f"\n自動化檢測發現此區塊可能缺少以下必備標籤：{', '.join([f'【{b}】' for b in filtered_badges])}，請在原圖中核對並補回。\n"
 
     prompt_lines.extend([
         f"### 【待修復生稿】{missing_notice}",
@@ -81,9 +82,10 @@ def build_vlm_repair_prompt(
         "```",
         "",
         "### 任務要求：",
-        "1. 對照 PDF 原圖，將生稿中遺失的標題、印章標籤（如【導讀】、【注意事項】、【重點解析】）與文字準確補回。",
-        "2. 嚴格套用 Pandoc `::: {custom-style=\"樣式名\"}` 標記。",
-        "3. 直接回傳修復完成的 Markdown 內文，不需附加無關對話說明。",
+        "1. 對照 PDF 原圖，僅補回遺失的結構標題、印章徽標（如【導讀】、【注意事項】、【重點解析】）與段落樣式標記，嚴禁改寫、替換或刪減既有內文字元。",
+        "2. 遇有「【缺字】」標記時必須原樣保留，嚴禁猜測補字、改寫或刪除。",
+        "3. 嚴格套用 Pandoc `::: {custom-style=\"樣式名\"}` 標記。",
+        "4. 直接回傳修復完成的 Markdown 內文，不需附加無關對話說明。",
     ])
 
     return "\n".join(prompt_lines)

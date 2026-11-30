@@ -3182,6 +3182,7 @@ def build_book_ast(
                 bbox=rec.get("bbox"),
                 font_name="table",
                 font_size=0.0,
+                caption_text=rec.get("caption_text", ""),
             )
             current_sec.paragraphs.append(p)
 

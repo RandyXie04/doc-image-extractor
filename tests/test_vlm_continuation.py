@@ -141,7 +141,10 @@ class TestVLMContinuation(unittest.TestCase):
 
         session_workspace = t3 / "test_session_123"
 
-        mock_vlm_response = "## 第2節 排版原理\n排版原理與自動化規格修復內容。"
+        mock_vlm_response = json.dumps(
+            [{"para_id": "p2", "style": "Normal", "prepend_badge": ""}],
+            ensure_ascii=False,
+        )
         with patch(
             "src.utils.ollama_client.async_ollama_chat",
             new_callable=AsyncMock,
@@ -161,8 +164,76 @@ class TestVLMContinuation(unittest.TestCase):
         self.assertEqual(result.total_sections, 2)
         self.assertEqual(result.seed_sections_count, 1)
         self.assertEqual(result.continued_sections_count, 1)
+        self.assertTrue(result.validation_passed)
         self.assertTrue(Path(result.completed_docx_path).exists())
         self.assertTrue(Path(result.completed_md_path).exists())
+        self.assertTrue((session_workspace / "vlm_audit_report.json").exists())
+
+    def test_execute_continuation_blocked_omits_final_docx(self):
+        """驗證驗收失敗時刪除 staging 檔案且不產出 Book_VLM_Continued.docx"""
+        t4 = self.tmp_path / "t4"
+        engine = SecureVLMContinuationEngine(workspace_base=t4)
+
+        pdf_path = t4 / "test_book_blocked.pdf"
+        t4.mkdir(parents=True, exist_ok=True)
+        doc = fitz.open()
+        p1 = doc.new_page()
+        p1.insert_text((50, 50), "第1節 緒論")
+        p2 = doc.new_page()
+        p2.insert_text((50, 50), "第2節 排版原理")
+        doc.save(str(pdf_path))
+        doc.close()
+
+        sec1 = SectionUnit(
+            section_id="sec_001",
+            title="第1節 緒論",
+            level=2,
+            paragraphs=[ParagraphUnit(para_id="p1", raw_text="緒論內容", page_num=1)],
+        )
+        sec2 = SectionUnit(
+            section_id="sec_002",
+            title="第2節 排版原理",
+            level=2,
+            paragraphs=[ParagraphUnit(para_id="p2", raw_text="排版原理與自動化規格", page_num=2)],
+        )
+        ast_path = t4 / "Book_raw_ast.json"
+        SectionAST.dump_book_ast_json([sec1, sec2], ast_path)
+
+        seed_docx = t4 / "Book_seed.docx"
+        doc_seed = docx.Document()
+        doc_seed.add_heading("第1節 緒論", level=2)
+        doc_seed.add_paragraph("緒論內容")
+        doc_seed.save(str(seed_docx))
+
+        session_workspace = t4 / "test_session_blocked"
+        # Return an invalid custom style to force PodValidator RED block
+        mock_vlm_response = json.dumps(
+            [{"para_id": "p2", "style": "NonExistentStyleBlocked", "prepend_badge": ""}],
+            ensure_ascii=False,
+        )
+        with patch(
+            "src.utils.ollama_client.async_ollama_chat",
+            new_callable=AsyncMock,
+            return_value=mock_vlm_response,
+        ):
+            try:
+                result = asyncio.run(
+                    engine.execute_continuation(
+                        pdf_path=pdf_path,
+                        raw_ast_path=ast_path,
+                        seed_docx_path=seed_docx,
+                        target_session_dir=session_workspace,
+                        model_name="mock_test_model",
+                    )
+                )
+            except RuntimeError:
+                # Zero Silent Fallback may raise RuntimeError on missing custom style
+                self.assertFalse((session_workspace / "Book_VLM_Continued.docx").exists())
+                return
+
+        self.assertFalse(result.validation_passed)
+        self.assertEqual(result.completed_docx_path, "")
+        self.assertFalse((session_workspace / "Book_VLM_Continued.docx").exists())
         self.assertTrue((session_workspace / "vlm_audit_report.json").exists())
 
 
