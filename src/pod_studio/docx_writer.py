@@ -424,4 +424,9 @@ class DocxSerializer:
                 )
 
         doc.save(str(out_p))
+        try:
+            from src.scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+        except ImportError:
+            from scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+        apply_punctuation_rules_to_docx(out_p)
         return out_p

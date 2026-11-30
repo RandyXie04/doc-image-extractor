@@ -177,11 +177,33 @@ class FontInfoItem(StrictApiSchema):
     ai_layout_reason: Optional[str] = None
 
 
+class DocxCharacterStyleItem(StrictApiSchema):
+    style_id: str
+    name: str
+    is_italic: bool = False
+    vert_align: Optional[str] = None
+
+
+class InlineFormatItem(StrictApiSchema):
+    category: Literal["inline_superscript", "inline_subscript", "inline_italic"]
+    label: str
+    occurrence_count: int = Field(default=0, ge=0)
+    page_count: int = Field(default=0, ge=0)
+    sample_texts: List[str] = Field(default_factory=list)
+    font_names: List[str] = Field(default_factory=list)
+    suggested_style_id: Optional[str] = None
+    suggested_style_name: Optional[str] = None
+    current_target: str = "direct"
+
+
 class FontScanResponse(StrictApiSchema):
     fonts: List[FontInfoItem]
     docx_styles: List[str] = Field(default_factory=list)
     docx_style_profiles: List[Dict[str, Any]] = Field(default_factory=list)
     default_roles: List[str] = Field(default_factory=list)
+    docx_character_styles: List[DocxCharacterStyleItem] = Field(default_factory=list)
+    inline_formats: List[InlineFormatItem] = Field(default_factory=list)
+    inline_style_mapping: Dict[str, str] = Field(default_factory=dict)
 
 
 class FontMappingEntry(StrictApiSchema):
@@ -191,8 +213,10 @@ class FontMappingEntry(StrictApiSchema):
 
 
 class FontMappingSaveRequest(StrictApiSchema):
+    file_id: Optional[str] = None
     mapping: Dict[str, FontMappingEntry] = Field(default_factory=dict)
     remove_keys: List[str] = Field(default_factory=list)
+    inline_style_mapping: Optional[Dict[str, Any]] = None
 
 
 class FontMappingSaveResponse(StrictApiSchema):
@@ -220,6 +244,9 @@ class QueueTasksResponse(StrictApiSchema):
 
 class MarkdownRebuildRequest(StrictApiSchema):
     content: str
+    repeat_table_header: bool = False
+    file_id: Optional[str] = None
+    style_mapping: Optional[Dict[str, Any]] = None
 
 
 class MarkdownRebuildResponse(StrictApiSchema):

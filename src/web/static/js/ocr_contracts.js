@@ -20,18 +20,53 @@ export function assertOcrProgressContract(raw) {
 }
 
 /**
+ * @param {unknown} val
+ * @returns {boolean}
+ */
+function isPlainObject(val) {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+/**
  * @param {unknown} raw
- * @returns {{ fonts: Array<Record<string, unknown>>, docx_styles: string[], default_roles: string[] }}
+ * @returns {{
+ *   fonts: Array<Record<string, unknown>>,
+ *   docx_styles: string[],
+ *   default_roles: string[],
+ *   docx_character_styles?: Array<Record<string, unknown>>,
+ *   inline_formats?: Array<Record<string, unknown>>,
+ *   inline_style_mapping?: Record<string, unknown>
+ * }}
  */
 export function assertFontScanContract(raw) {
-  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+  if (!isPlainObject(raw)) {
     throw new Error("[ContractViolation] FontScanResponse must be an object.");
   }
   const obj = /** @type {Record<string, unknown>} */ (raw);
   if (!Array.isArray(obj.fonts) || !Array.isArray(obj.docx_styles)) {
     throw new Error("[ContractViolation] FontScanResponse missing fonts[] or docx_styles[].");
   }
-  return /** @type {{ fonts: Array<Record<string, unknown>>, docx_styles: string[], default_roles: string[] }} */ (obj);
+  if (obj.docx_character_styles !== undefined) {
+    if (!Array.isArray(obj.docx_character_styles) || !obj.docx_character_styles.every(isPlainObject)) {
+      throw new Error("[ContractViolation] FontScanResponse.docx_character_styles must be an array of objects.");
+    }
+  }
+  if (obj.inline_formats !== undefined) {
+    if (!Array.isArray(obj.inline_formats) || !obj.inline_formats.every(isPlainObject)) {
+      throw new Error("[ContractViolation] FontScanResponse.inline_formats must be an array of objects.");
+    }
+  }
+  if (obj.inline_style_mapping !== undefined && !isPlainObject(obj.inline_style_mapping)) {
+    throw new Error("[ContractViolation] FontScanResponse.inline_style_mapping must be an object.");
+  }
+  return /** @type {{
+    fonts: Array<Record<string, unknown>>,
+    docx_styles: string[],
+    default_roles: string[],
+    docx_character_styles?: Array<Record<string, unknown>>,
+    inline_formats?: Array<Record<string, unknown>>,
+    inline_style_mapping?: Record<string, unknown>
+  }} */ (obj);
 }
 
 if (typeof window !== "undefined") {

@@ -1135,6 +1135,11 @@ def propagate_and_validate_session(
 
             # Save candidate output to staging file before gatekeeper verification
             seed_doc.save(str(staging_docx_path))
+            try:
+                from src.scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+            except ImportError:
+                from scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+            apply_punctuation_rules_to_docx(staging_docx_path)
 
             # Synchronize AST processed_sections for Markdown & Validator
             for sec in processed_sections:

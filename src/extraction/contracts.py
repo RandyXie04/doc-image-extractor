@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 BBoxTuple = Tuple[float, float, float, float]
 PaddedBoxTuple = Tuple[int, int, int, int]
 FormulaCategory = Literal["inline", "isolated"]
+MISSING_GLYPH_TOKEN: str = "【缺字】"
+RARE_CHAR_CONF_THRESHOLD: float = 0.60
 
 
 class StrictContractModel(BaseModel):

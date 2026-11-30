@@ -528,7 +528,23 @@ def test_multi_row_merged_thead_preserves_html_structure_and_word_tbl_header(tmp
     trs = reloaded.tables[0]._tbl.findall(qn("w:tr"))
     assert len(trs) == 3
     hdr_flags = [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in trs]
-    assert hdr_flags == [True, True, False]
+    assert hdr_flags == [False, False, False]
+    assert all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs)
+
+    # Explicit repeat_table_header=True opt-in restores <w:tblHeader/> on both <thead> rows
+    out_repeat = tmp_path / "multi_thead_repeat.docx"
+    pypandoc.convert_text(
+        rewritten,
+        "docx",
+        format="markdown-implicit_figures-subscript+raw_html",
+        outputfile=str(out_repeat),
+    )
+    inject_html_tables_and_scripts_into_docx(str(out_repeat), html_tables, repeat_table_header=True)
+    apply_table_styles_to_docx(str(out_repeat), repeat_table_header=True)
+    reloaded_rep = docx.Document(str(out_repeat))
+    trs_rep = reloaded_rep.tables[0]._tbl.findall(qn("w:tr"))
+    assert [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in trs_rep] == [True, True, False]
+    assert all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs_rep)
 
 
 def test_ooxml_html_table_preserves_fully_spanned_empty_tr_and_math_comparisons(tmp_path: Path):
@@ -647,7 +663,8 @@ def test_merge_html_tables_never_slices_mid_rowspan_and_matches_mixed_colspan_he
 
 
 def test_docx_tbl_header_handles_pure_colspan_thead_staggered_vmerge_and_coalesce(tmp_path: Path):
-    # 1. Pure-colspan 2-row <thead> without row-0 vMerge must still keep tblHeader on both header rows
+    # 1. Pure-colspan 2-row <thead>: default disables <w:tblHeader/> (keeping cantSplit + bold),
+    #    while explicit repeat_table_header=True sets tblHeader on both header rows.
     pure_colspan = (
         "<table><thead>"
         '<tr><th colspan="2">组A</th><th colspan="2">组B</th></tr>'
@@ -660,10 +677,20 @@ def test_docx_tbl_header_handles_pure_colspan_thead_staggered_vmerge_and_coalesc
     inject_html_tables_and_scripts_into_docx(str(out1), hts1)
     apply_table_styles_to_docx(str(out1))
     d1 = docx.Document(str(out1))
-    flags1 = [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in d1.tables[0]._tbl.findall(qn("w:tr"))]
+    trs1 = d1.tables[0]._tbl.findall(qn("w:tr"))
+    assert [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in trs1] == [False, False, False]
+    assert all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs1)
+
+    out1_rep = tmp_path / "pure_colspan_repeat.docx"
+    pypandoc.convert_text(rw1, "docx", format="markdown-implicit_figures-subscript+raw_html", outputfile=str(out1_rep))
+    inject_html_tables_and_scripts_into_docx(str(out1_rep), hts1, repeat_table_header=True)
+    apply_table_styles_to_docx(str(out1_rep), repeat_table_header=True)
+    d1_rep = docx.Document(str(out1_rep))
+    flags1 = [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in d1_rep.tables[0]._tbl.findall(qn("w:tr"))]
     assert flags1 == [True, True, False]
 
-    # 2. Staggered vMerge starting in row 1 must not leak tblHeader into body row 2
+    # 2. Staggered vMerge starting in row 1: default has zero tblHeader (keeping cantSplit);
+    #    explicit repeat_table_header=True must not leak tblHeader into body row 2.
     staggered = (
         "<table><thead>"
         '<tr><th rowspan="2">A</th><th>B</th><th>C</th></tr>'
@@ -679,10 +706,20 @@ def test_docx_tbl_header_handles_pure_colspan_thead_staggered_vmerge_and_coalesc
     inject_html_tables_and_scripts_into_docx(str(out2), hts2)
     apply_table_styles_to_docx(str(out2))
     d2 = docx.Document(str(out2))
-    flags2 = [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in d2.tables[0]._tbl.findall(qn("w:tr"))]
+    trs2 = d2.tables[0]._tbl.findall(qn("w:tr"))
+    assert [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in trs2] == [False, False, False, False]
+    assert all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs2)
+
+    out2_rep = tmp_path / "staggered_repeat.docx"
+    pypandoc.convert_text(rw2, "docx", format="markdown-implicit_figures-subscript+raw_html", outputfile=str(out2_rep))
+    inject_html_tables_and_scripts_into_docx(str(out2_rep), hts2, repeat_table_header=True)
+    apply_table_styles_to_docx(str(out2_rep), repeat_table_header=True)
+    d2_rep = docx.Document(str(out2_rep))
+    flags2 = [tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is not None for tr in d2_rep.tables[0]._tbl.findall(qn("w:tr"))]
     assert flags2 == [True, True, False, False]
 
     # 3. Coalescing two DOCX tables with identical 2-row merged headers must strip both header rows
+    #    even when repeat_table_header=False (default).
     tbl_p1 = (
         "<table><thead>"
         '<tr><th rowspan="2">项目</th><th colspan="2">实验组</th></tr>'
@@ -703,6 +740,9 @@ def test_docx_tbl_header_handles_pure_colspan_thead_staggered_vmerge_and_coalesc
         ["甲", "10", "12"],
         ["乙", "20", "22"],
     ]
+    trs3 = d3.tables[0]._tbl.findall(qn("w:tr"))
+    assert all(tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None for tr in trs3)
+    assert all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs3)
 
 
 def test_protected_inline_scripts_unescape_html_entities_in_docx(tmp_path: Path):

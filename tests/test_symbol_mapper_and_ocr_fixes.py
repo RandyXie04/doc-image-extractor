@@ -164,10 +164,10 @@ class TestSymbolMapperAndOcrFixes(unittest.TestCase):
         self.assertIsNone(open_fn)
         self.assertEqual(len(body_list), 3)
 
-        # 2. 標題依然被正確識別為 H1 並套用 custom-style，未被第二度 render_blocks 抹除！
+        # 2. 標題依然被正確識別為 H1 並輸出純淨 ATX，不含破壞後續段落樣式的尾端 custom-style
         h_md = body_list[0]["md"]
-        self.assertTrue(h_md.startswith("# 第一章　组方思路"))
-        self.assertIn('custom-style="heading 1"', h_md)
+        self.assertEqual(h_md, "# 第一章　组方思路")
+        self.assertNotIn("custom-style=", h_md)
 
         # 3. 內文與退回的條列區塊亦正常套用樣式
         self.assertIn('custom-style="Normal"', body_list[1]["md"])

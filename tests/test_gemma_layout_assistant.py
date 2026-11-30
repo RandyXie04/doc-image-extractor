@@ -57,9 +57,9 @@ def test_style_suggestion_uses_gemma_and_returns_a_complete_role_map():
     ) as call:
         result = suggest_docx_style_mapping(
             [
-                {"name": "章標題", "outline_level": 0, "font_size_pt": 20, "bold": True},
-                {"name": "節標題", "outline_level": 1, "font_size_pt": 16, "bold": True},
-                {"name": "小標題", "outline_level": 2, "font_size_pt": 14, "bold": True},
+                {"name": "章標題", "outline_level": 1, "font_size_pt": 20, "bold": True},
+                {"name": "節標題", "outline_level": 2, "font_size_pt": 16, "bold": True},
+                {"name": "小標題", "outline_level": 3, "font_size_pt": 14, "bold": True},
                 {"name": "內文", "outline_level": None, "font_size_pt": 12, "bold": False},
                 {"name": "圖表說明", "outline_level": None, "font_size_pt": 10, "bold": False},
                 {"name": "引文", "outline_level": None, "font_size_pt": 11, "bold": False},
@@ -181,7 +181,7 @@ def test_font_group_suggestions_use_pdf_and_docx_evidence_and_enforce_8k_batches
         },
     ]
     docx_styles = [
-        {"name": "章標題", "outline_level": 0, "font_size_pt": 16.0, "bold": True},
+        {"name": "章標題", "outline_level": 1, "font_size_pt": 16.0, "bold": True},
         {"name": "內文", "outline_level": None, "font_size_pt": 10.5, "bold": False},
     ]
     mock_resp = {
@@ -562,4 +562,48 @@ def test_ai_layout_font_group_cache_and_persistence_to_fonts_json():
         )
         loaded_after_confirm = load_fonts_json(fonts_json)
         assert loaded_after_confirm["UnmappedHeadingFont (15.0pt)"]["mapped_by"] == "user"
+
+
+def test_analyze_pdf_for_ui_exposes_character_styles_inline_formats_and_1_indexed_profiles():
+    """Verify A2/A4 compatibility: 1-indexed outline_level, docx_character_styles, inline_formats, and H4 default role."""
+    import zipfile
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "inline_sample.pdf")
+        doc: Any = fitz.open()
+        page = doc.new_page(width=500, height=700)
+        page.insert_text(fitz.Point(70, 120), "白细胞（10", fontname="helv", fontsize=10.5)
+        page.insert_text(fitz.Point(130, 114), "9", fontname="helv", fontsize=6.5)
+        page.insert_text(fitz.Point(135, 120), "/L）及", fontname="helv", fontsize=10.5)
+        page.insert_text(fitz.Point(165, 120), "Phase", fontname="heit", fontsize=10.5)
+        page.insert_text(fitz.Point(200, 120), " 表現。", fontname="helv", fontsize=10.5)
+        doc.save(pdf_path)
+        doc.close()
+
+        tpl_path = os.path.join(tmpdir, "tpl.docx")
+        styles_xml = '''<?xml version="1.0" encoding="UTF-8"?>
+        <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:style w:type="paragraph" w:styleId="Heading1">
+            <w:name w:val="Heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr>
+          </w:style>
+          <w:style w:type="character" w:styleId="affc">
+            <w:name w:val="上標 字元"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr>
+          </w:style>
+          <w:style w:type="character" w:styleId="afff1">
+            <w:name w:val="英文斜體"/><w:rPr><w:i/></w:rPr>
+          </w:style>
+        </w:styles>'''
+        with zipfile.ZipFile(tpl_path, "w") as zf:
+            zf.writestr("word/styles.xml", styles_xml)
+
+        ui_data = analyze_pdf_for_ui(pdf_path, tpl_path, os.path.join(tmpdir, "session_fonts.json"))
+        assert ui_data["docx_style_profiles"][0]["outline_level"] == 1
+        assert "H4" in ui_data["default_roles"]
+        char_ids = {s["style_id"] for s in ui_data["docx_character_styles"]}
+        assert {"affc", "afff1"}.issubset(char_ids)
+        assert ui_data["inline_style_mapping"]["inline_superscript"] == "affc"
+        assert ui_data["inline_style_mapping"]["inline_italic"] == "afff1"
+        cats = {item["category"]: item for item in ui_data["inline_formats"]}
+        assert "inline_superscript" in cats
+        assert "inline_italic" in cats
 

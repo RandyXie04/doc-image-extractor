@@ -18,36 +18,32 @@ import unicodedata
 from pathlib import Path
 
 
+from typing import Any, Optional
+
+from src.extraction.contracts import MISSING_GLYPH_TOKEN
+
+
 def load_correction_dict(data_dir: str) -> dict:
-    """載入 founder_correction_dict.json 靜態校正字典。"""
-    dict_path = Path(data_dir) / 'Json' / 'founder_correction_dict.json'
-    if dict_path.exists():
-        try:
-            with open(dict_path, 'r', encoding='utf-8') as f:
-                corrections = json.load(f)
-            return corrections
-        except Exception as e:
-            print(f"[Warning] 讀取 founder_correction_dict.json 失敗: {e}")
+    """載入標點規則／舊相容字典路徑（漢字替換已停用）。"""
+    for sub in ("JSON", "Json"):
+        dict_path = Path(data_dir) / sub / "founder_correction_dict.json"
+        if dict_path.exists():
+            try:
+                with open(dict_path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                return data if isinstance(data, dict) else {}
+            except Exception as e:
+                print(f"[Warning] 讀取 founder_correction_dict.json 失敗: {e}")
     return {}
 
 
 def apply_corrections(text: str, corrections: dict) -> tuple:
     """
-    套用靜態校正字典，回傳 (修正後文字, 替換記錄列表)。
-    每筆替換記錄: {"bad": str, "good": str, "count": int}
+    A7-1 改制後此函式改為 no-op（嚴禁於 .md 階段替換任何漢字），
+    標點規則改由 `docx_punctuation_processor.apply_punctuation_rules_to_docx` 於 .docx 完成後執行。
     """
-    if not corrections or not text:
-        return text, []
-
-    records = []
-    for bad_char, good_char in corrections.items():
-        if not bad_char or bad_char.startswith('_'):  # 跳過空鍵和 _ 開頭的說明欄位
-            continue
-        count = text.count(bad_char)
-        if count > 0:
-            text = text.replace(bad_char, good_char)
-            records.append({"bad": bad_char, "good": good_char, "count": count})
-    return text, records
+    _ = corrections
+    return text, []
 
 
 def apply_founder_cleanup(text: str) -> str:
@@ -104,18 +100,73 @@ def _classify_char(ch: str):
     return None
 
 
+def _resolve_char_metadata(ch: str) -> tuple[str, str]:
+    if not ch:
+        return "", "UNKNOWN"
+    if len(ch) == 1:
+        code_str = f"U+{ord(ch):04X}"
+        try:
+            name = unicodedata.name(ch, "UNKNOWN")
+        except ValueError:
+            name = "UNKNOWN"
+        return code_str, name
+    code_str = " ".join(f"U+{ord(c):04X}" for c in ch)
+    return code_str, "MULTI_CHAR"
+
+
+def normalize_rare_char_finding(raw: dict[str, Any]) -> dict[str, Any]:
+    """Ensure every finding dict carries all standard audit keys without KeyError."""
+    ch = str(raw.get("char") or raw.get("predicted_char") or "")
+    auto_unicode, auto_name = _resolve_char_metadata(ch)
+
+    raw_page = raw.get("page_num") if raw.get("page_num") is not None else raw.get("page", 0)
+    try:
+        page_num = int(raw_page) if raw_page is not None else 0
+    except (TypeError, ValueError):
+        page_num = 0
+
+    raw_bbox = raw.get("bbox")
+    bbox = [float(v) for v in raw_bbox[:4]] if isinstance(raw_bbox, (list, tuple)) and len(raw_bbox) >= 4 else None
+
+    def _opt_float(val: Any) -> Optional[float]:
+        if val is None:
+            return None
+        try:
+            return round(float(val), 4)
+        except (TypeError, ValueError):
+            return None
+
+    masked_as_raw = raw.get("masked_as")
+    masked_as = str(masked_as_raw) if masked_as_raw else None
+    default_category = (
+        f"低信心生僻字 (已標記{MISSING_GLYPH_TOKEN})"
+        if masked_as == MISSING_GLYPH_TOKEN
+        else "可疑字元"
+    )
+
+    normalized: dict[str, Any] = {
+        "page": page_num,
+        "page_num": page_num,
+        "unicode": str(raw.get("unicode") or auto_unicode),
+        "char": ch,
+        "char_name": str(raw.get("char_name") or auto_name),
+        "category": str(raw.get("category") or default_category),
+        "bbox": bbox,
+        "char_conf": _opt_float(raw.get("char_conf")),
+        "line_conf": _opt_float(raw.get("line_conf")),
+        "masked_as": masked_as,
+        "context": str(raw.get("context") or ""),
+    }
+    if "position" in raw:
+        normalized["position"] = raw["position"]
+    return normalized
+
+
 def detect_suspicious_chars(text: str, page_num: int = 0, context_radius: int = 15) -> list:
     """
     掃描文字中的可疑字元，回傳偵測記錄列表。
-    每筆記錄: {
-        "page": int,
-        "char": str,
-        "unicode": str (e.g. "U+E81F"),
-        "char_name": str (Unicode 名稱),
-        "category": str (分類說明),
-        "position": int (字元在文字中的位置),
-        "context": str (前後文片段)
-    }
+    每筆記錄均包含完整標準鍵：
+    page, page_num, char, unicode, char_name, category, bbox, char_conf, line_conf, masked_as, position, context
     """
     findings = []
     if not text:
@@ -124,30 +175,30 @@ def detect_suspicious_chars(text: str, page_num: int = 0, context_radius: int = 
     for i, ch in enumerate(text):
         category = _classify_char(ch)
         if category:
-            # 取得前後文
             start = max(0, i - context_radius)
             end = min(len(text), i + context_radius + 1)
             context = text[start:end].replace('\n', '↵')
 
-            # 標記可疑字元位置
             marker_pos = i - start
             context_marked = context[:marker_pos] + f"【{ch}】" + context[marker_pos + 1:]
 
-            # 取得 Unicode 名稱
-            try:
-                char_name = unicodedata.name(ch, "UNKNOWN")
-            except ValueError:
-                char_name = "UNKNOWN"
-
-            findings.append({
-                "page": page_num,
-                "char": ch,
-                "unicode": f"U+{ord(ch):04X}",
-                "char_name": char_name,
-                "category": category,
-                "position": i,
-                "context": context_marked,
-            })
+            unicode_str, char_name = _resolve_char_metadata(ch)
+            findings.append(
+                normalize_rare_char_finding({
+                    "page": page_num,
+                    "page_num": page_num,
+                    "char": ch,
+                    "unicode": unicode_str,
+                    "char_name": char_name,
+                    "category": category,
+                    "bbox": None,
+                    "char_conf": None,
+                    "line_conf": None,
+                    "masked_as": None,
+                    "position": i,
+                    "context": context_marked,
+                })
+            )
 
     return findings
 
@@ -157,28 +208,26 @@ def generate_rare_char_review_report(
     all_findings: list,
     correction_records: list,
     output_path: str,
-    json_output_path: str = None,
+    json_output_path: Optional[str] = None,
 ):
     """
     產出格式化的生僻字/可疑字元人工覆核報告。
-
-    Args:
-        pdf_name: 來源 PDF 檔名
-        all_findings: 所有頁面的可疑字元偵測記錄
-        correction_records: 靜態字典已修正的記錄
-        output_path: 報告輸出路徑 (TXT)
-        json_output_path: 機器可讀 JSON 報告輸出路徑 (可選)
+    所有記錄自動補齊標準鍵 (`unicode`, `char`, `char_name`, `category`,
+    `page_num`, `bbox`, `char_conf`, `line_conf`, `masked_as`, `context`)。
     """
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    normalized_findings = [
+        normalize_rare_char_finding(f) for f in (all_findings or []) if isinstance(f, dict)
+    ]
 
     # 統計
-    total_suspicious = len(all_findings)
-    total_corrected = sum(r["count"] for r in correction_records) if correction_records else 0
-    pages_with_issues = len(set(f["page"] for f in all_findings)) if all_findings else 0
+    total_suspicious = len(normalized_findings)
+    total_corrected = sum(r.get("count", 0) for r in correction_records) if correction_records else 0
+    pages_with_issues = len({f["page_num"] for f in normalized_findings}) if normalized_findings else 0
 
     # 按分類統計
-    category_counts = {}
-    for f in all_findings:
+    category_counts: dict[str, int] = {}
+    for f in normalized_findings:
         cat = f["category"]
         category_counts[cat] = category_counts.get(cat, 0) + 1
 
@@ -201,7 +250,7 @@ def generate_rare_char_review_report(
         lines.append("【靜態字典自動修正明細】")
         lines.append("-" * 60)
         for r in correction_records:
-            lines.append(f"  「{r['bad']}」 → 「{r['good']}」 （共 {r['count']} 處）")
+            lines.append(f"  「{r.get('bad', '')}」 → 「{r.get('good', '')}」 （共 {r.get('count', 0)} 處）")
         lines.append("")
 
     # 按分類列出
@@ -213,57 +262,57 @@ def generate_rare_char_review_report(
         lines.append("")
 
     # 逐頁列出可疑字元
-    if all_findings:
+    if normalized_findings:
         lines.append("【逐頁可疑字元明細】")
-        lines.append("說明：以下字元可能是 OCR 無法正確辨識的生僻字或方正殘留亂碼。")
-        lines.append("      請人工比對原始 PDF 後，將正確對應新增至")
-        lines.append("      data/Json/founder_correction_dict.json 字典中。")
+        lines.append(f"說明：以下字元包含低信心生僻字（原位標記為 {MISSING_GLYPH_TOKEN}）或可疑亂碼。")
+        lines.append("      請比對原始 PDF 後於 .md / .docx 或 POD Studio 中直接人工補字修正。")
         lines.append("-" * 60)
         lines.append("")
 
         current_page = -1
-        for f in all_findings:
-            if f["page"] != current_page:
-                current_page = f["page"]
+        for f in normalized_findings:
+            if f["page_num"] != current_page:
+                current_page = f["page_num"]
                 lines.append(f"  ── 第 {current_page} 頁 ──")
 
-            lines.append(
-                f"    [{f['unicode']}] 「{f['char']}」"
-                f" ({f['char_name']})"
-                f" | 分類: {f['category']}"
-            )
+            detail_parts = [
+                f"    [{f['unicode']}] 原猜測「{f['char']}」 ({f['char_name']})",
+                f"分類: {f['category']}",
+            ]
+            if f["masked_as"]:
+                detail_parts.append(f"標記: {f['masked_as']}")
+            if f["char_conf"] is not None:
+                detail_parts.append(f"字信心: {f['char_conf']:.2f}")
+            if f["line_conf"] is not None:
+                detail_parts.append(f"行信心: {f['line_conf']:.2f}")
+            if f["bbox"]:
+                bbox_str = ",".join(f"{v:.1f}" for v in f["bbox"])
+                detail_parts.append(f"座標: [{bbox_str}]")
+            lines.append(" | ".join(detail_parts))
             lines.append(f"    上下文: ...{f['context']}...")
             lines.append("")
     else:
-        lines.append("【結果】本次 OCR 未偵測到可疑字元，文字品質良好。")
+        lines.append("【結果】本次 OCR 未偵測到低信心生僻字或可疑字元，文字品質良好。")
         lines.append("")
 
     # 使用指南
     lines.extend([
         "=" * 80,
-        "【如何修正生僻字？】",
+        "【如何覆核與補字？】",
         "",
-        "步驟 1：比對原始 PDF 確認正確的字元。",
-        "步驟 2：打開 data/Json/founder_correction_dict.json",
-        '步驟 3：新增一行，格式為 "錯字": "正確字"',
-        "        範例：",
-        '          {',
-        '            "颃嗓": "頏顙",',
-        '            "〇": "零",',
-        '            "﨏": "缺字的正確字"',
-        '          }',
-        "步驟 4：重新執行 OCR 管線，字典會自動套用。",
-        "",
-        "提示：字典支援多字元對應（如「颃嗓」→「頏顙」），",
-        "      也支援單字對應（如「〇」→「零」）。",
+        f"1. 在產出的 Markdown / Word 中搜尋 {MISSING_GLYPH_TOKEN}（POD Studio 亦會以黃燈標示）。",
+        "2. 依本報告記錄之頁碼、PDF 座標、原猜測字與前後文比對原始 PDF。",
+        "3. 直接人工填入正確字元即可；系統嚴禁靜態字典自動猜字替換。",
         "=" * 80,
-        ""
+        "",
     ])
 
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
 
     if json_output_path:
+        os.makedirs(os.path.dirname(os.path.abspath(json_output_path)), exist_ok=True)
         json_data = {
             "pdf_name": pdf_name,
             "generated_at": now_str,
@@ -274,7 +323,7 @@ def generate_rare_char_review_report(
             },
             "category_counts": category_counts,
             "corrections": correction_records,
-            "findings": all_findings,
+            "findings": normalized_findings,
         }
         with open(json_output_path, "w", encoding="utf-8") as f:
             json.dump(json_data, f, ensure_ascii=False, indent=2)

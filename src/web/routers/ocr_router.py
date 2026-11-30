@@ -13,17 +13,18 @@ import asyncio
 import json as _json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
 
 import fitz  # PyMuPDF
 from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import ValidationError
 
 from src.utils.task_queue import TaskRecord, TaskStatus, get_event_broadcaster, get_task_queue
 from src.web.dependencies import (
@@ -34,6 +35,7 @@ from src.web.dependencies import (
     track_background_task,
 )
 from src.web.schemas import (
+    FontMappingSaveRequest,
     FontMappingSaveResponse,
     FontScanResponse,
     MarkdownRebuildRequest,
@@ -44,6 +46,179 @@ from src.web.schemas import (
 
 logger = logging.getLogger("ocr_router")
 router = APIRouter(tags=["ocr_pipeline"])
+
+
+def _resolve_ocr_output_dir() -> Path:
+    """Resolve OCR output dir while honoring test path overrides on PATHS.output_dir."""
+    default_prod_output = (Path(__file__).resolve().parents[3] / "data" / "03_output").resolve()
+    if PATHS.output_dir.resolve() != default_prod_output:
+        return PATHS.output_dir
+    return PATHS.root / "data" / "03_output"
+
+
+def _sanitize_file_id(file_id: Optional[str]) -> Optional[str]:
+    if not file_id or not str(file_id).strip():
+        return None
+    raw_name = Path(str(file_id).strip()).name
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", raw_name).strip("._")
+    return safe or None
+
+
+def _get_font_mappings_dir() -> Path:
+    return (PATHS.scratch_dir / "font_mappings").resolve()
+
+
+def _get_session_fonts_path(file_id: Optional[str]) -> Optional[Path]:
+    safe_id = _sanitize_file_id(file_id)
+    if not safe_id:
+        return None
+    mappings_dir = _get_font_mappings_dir()
+    target = (mappings_dir / f"{safe_id}.json").resolve()
+    if not target.is_relative_to(mappings_dir):
+        raise HTTPException(status_code=400, detail="無效的 file_id")
+    return target
+
+
+def _normalize_inline_style_mapping(raw_inline: Any) -> Dict[str, str]:
+    if not isinstance(raw_inline, dict):
+        return {}
+    short_aliases = {
+        "inline_superscript": "superscript",
+        "inline_subscript": "subscript",
+        "inline_italic": "italic",
+    }
+    normalized: Dict[str, str] = {}
+    for canonical_key, short_key in short_aliases.items():
+        val = raw_inline.get(canonical_key)
+        if val is None and short_key in raw_inline:
+            val = raw_inline.get(short_key)
+        if isinstance(val, str) and val.strip():
+            normalized[canonical_key] = val.strip()
+        elif isinstance(val, dict):
+            mode = str(val.get("mode") or "").strip().lower()
+            if mode in ("direct", "ignore"):
+                normalized[canonical_key] = mode
+            elif val.get("style_id") and str(val["style_id"]).strip():
+                normalized[canonical_key] = str(val["style_id"]).strip()
+            elif val.get("style_name") and str(val["style_name"]).strip():
+                normalized[canonical_key] = str(val["style_name"]).strip()
+    return normalized
+
+
+def _derive_style_mapping_from_session_json(session_data: Dict[str, Any]) -> Dict[str, Any]:
+    role_to_key = {
+        "h1": "h1",
+        "h2": "h2",
+        "h3": "h3",
+        "h4": "h4",
+        "正文": "body",
+        "內文": "body",
+        "body": "body",
+        "圖說": "image_caption",
+        "图说": "image_caption",
+        "caption": "image_caption",
+        "image_caption": "image_caption",
+        "楷體": "kaiti",
+        "楷体": "kaiti",
+        "kaiti": "kaiti",
+        "blockquote": "kaiti",
+        "標粗": "bold",
+        "标粗": "bold",
+        "bold": "bold",
+    }
+    derived: Dict[str, Any] = {}
+    for font_name, entry in session_data.items():
+        if str(font_name).startswith("_") or not isinstance(entry, dict):
+            continue
+        docx_style = str(entry.get("docx_style") or "").strip()
+        if not docx_style:
+            continue
+        raw_role = str(entry.get("role") or "").strip().lower()
+        target_key = role_to_key.get(raw_role)
+        if not target_key:
+            if re.search(r"標題\s*1|heading\s*1", docx_style, re.I):
+                target_key = "h1"
+            elif re.search(r"標題\s*2|heading\s*2", docx_style, re.I):
+                target_key = "h2"
+            elif re.search(r"標題\s*3|heading\s*3", docx_style, re.I):
+                target_key = "h3"
+            elif re.search(r"標題\s*4|heading\s*4", docx_style, re.I):
+                target_key = "h4"
+            elif re.search(r"圖說|图说|caption", docx_style, re.I):
+                target_key = "image_caption"
+            elif re.search(r"楷|kai", docx_style, re.I):
+                target_key = "kaiti"
+            elif re.search(r"標粗|标粗|bold", docx_style, re.I):
+                target_key = "bold"
+            elif re.search(r"正文|內文|normal|body", docx_style, re.I):
+                target_key = "body"
+        if target_key and not derived.get(target_key):
+            derived[target_key] = docx_style
+
+    inline_map = _normalize_inline_style_mapping(session_data.get("_inline_style_mapping"))
+    if inline_map:
+        derived["inline_style_mapping"] = inline_map
+    return derived
+
+
+def _build_effective_style_mapping(
+    base_mapping: Optional[Dict[str, Any]],
+    session_fonts_path: Optional[Path],
+) -> Dict[str, Any]:
+    result: Dict[str, Any] = {}
+    inline_map: Dict[str, str] = {}
+
+    if isinstance(base_mapping, dict):
+        key_aliases = {
+            "h1": "h1",
+            "h2": "h2",
+            "h3": "h3",
+            "h4": "h4",
+            "body": "body",
+            "kaiti": "kaiti",
+            "image_caption": "image_caption",
+            "caption": "image_caption",
+            "bold": "bold",
+        }
+        for raw_k, raw_v in base_mapping.items():
+            norm_k = key_aliases.get(str(raw_k).strip().lower())
+            if norm_k and isinstance(raw_v, str) and raw_v.strip():
+                result[norm_k] = raw_v.strip()
+        inline_map.update(_normalize_inline_style_mapping(base_mapping.get("inline_style_mapping")))
+
+    if session_fonts_path is not None and session_fonts_path.exists() and session_fonts_path.is_file():
+        try:
+            session_data = _json.loads(session_fonts_path.read_text(encoding="utf-8"))
+        except Exception:
+            session_data = {}
+        if isinstance(session_data, dict):
+            session_derived = _derive_style_mapping_from_session_json(session_data)
+            for k in ("h1", "h2", "h3", "h4", "body", "kaiti", "image_caption", "bold"):
+                val = session_derived.get(k)
+                if isinstance(val, str) and val and not result.get(k):
+                    result[k] = val
+            session_inline = session_derived.get("inline_style_mapping")
+            if isinstance(session_inline, dict):
+                for ik, iv in session_inline.items():
+                    if ik not in inline_map:
+                        inline_map[ik] = iv
+
+    if inline_map:
+        result["inline_style_mapping"] = inline_map
+    return result
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw).strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off", ""):
+        return False
+    return default
 
 
 def _emit_font_suggest_diag(log_line: str) -> None:
@@ -114,7 +289,14 @@ async def get_ocr_progress(filename_stem: str) -> OcrProgressResponse:
             pass
     if progress is None:
         progress = {"task_id": None, "progress": 0, "message": "Waiting...", "status": "processing", "error": None}
-    return OcrProgressResponse(**progress)
+    return OcrProgressResponse(
+        task_id=progress.get("task_id"),
+        progress=int(progress.get("progress", 0)),
+        message=str(progress.get("message", "")),
+        status=progress.get("status", "processing"),
+        error=progress.get("error"),
+        created_at=progress.get("created_at"),
+    )
 
 
 @router.get("/api/ocr_events/{filename_stem}")
@@ -172,9 +354,9 @@ async def stream_ocr_events(filename_stem: str):
 async def upload_and_run_ocr(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(None),
-    file_id: str = Form(None),
-    filename_orig: str = Form(None),
-    style_mapping: str = Form(None),
+    file_id: Optional[str] = Form(None),
+    filename_orig: Optional[str] = Form(None),
+    style_mapping: Optional[str] = Form(None),
     engine: str = Form("auto"),
     header_ratio: float = Form(0.1),
     footer_ratio: float = Form(0.1),
@@ -183,6 +365,7 @@ async def upload_and_run_ocr(
     start_page: int = Form(0),
     end_page: int = Form(0),
     no_footnote: bool = Form(True),
+    repeat_table_header: bool = Form(False),
     ai_kaiti: bool = Form(False),
     ai_kaiti_threshold: float = Form(0.65),
 ) -> OcrRunStartResponse:
@@ -190,8 +373,8 @@ async def upload_and_run_ocr(
     pdf_dir = PATHS.root / "data" / "database_text"
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
-    if file_id and (PATHS.input_dir / file_id).exists():
-        raw_pdf_path = PATHS.input_dir / file_id
+    if file_id and (PATHS.input_dir / Path(file_id).name).exists():
+        raw_pdf_path = PATHS.input_dir / Path(file_id).name
         filename_stem = filename_orig or Path(file_id).stem
     elif file and file.filename:
         clean_filename = Path(file.filename).name
@@ -203,6 +386,20 @@ async def upload_and_run_ocr(
         filename_stem = Path(clean_filename).stem
     else:
         raise HTTPException(status_code=400, detail="請提供 PDF 檔案或檔案代碼")
+
+    session_fonts_path = _get_session_fonts_path(file_id)
+    effective_fonts_json = session_fonts_path if session_fonts_path is not None else PATHS.fonts_json_path
+
+    parsed_base_sm: Optional[Dict[str, Any]] = None
+    if style_mapping:
+        try:
+            loaded_sm = _json.loads(style_mapping)
+            if isinstance(loaded_sm, dict):
+                parsed_base_sm = loaded_sm
+        except Exception:
+            parsed_base_sm = None
+
+    effective_style_map = _build_effective_style_mapping(parsed_base_sm, session_fonts_path)
 
     task_id = str(uuid.uuid4())
     input_pdf_path = raw_pdf_path
@@ -246,6 +443,8 @@ async def upload_and_run_ocr(
                 "file_path": str(input_pdf_path),
                 "raw_pdf_path": str(raw_pdf_path),
                 "file_id": file_id or "",
+                "session_fonts_json": str(session_fonts_path) if session_fonts_path else "",
+                "repeat_table_header": bool(repeat_table_header),
                 "ai_kaiti": ai_kaiti,
                 "ai_kaiti_threshold": ai_kaiti_threshold,
                 "no_footnote": no_footnote,
@@ -260,10 +459,23 @@ async def upload_and_run_ocr(
         "status": "processing",
         "raw_pdf_path": str(raw_pdf_path),
         "file_id": file_id or "",
+        "session_fonts_json": str(session_fonts_path) if session_fonts_path else "",
+        "repeat_table_header": bool(repeat_table_header),
         "created_at": time.time(),
     }
 
-    async def run_scripts_async(tid, pdf_path_str, stem, style_map_json, eng, skip_footnotes, ai_kaiti_on, ai_kaiti_thresh):
+    async def run_scripts_async(
+        tid: str,
+        pdf_path_str: str,
+        stem: str,
+        eff_style_map: Dict[str, Any],
+        fonts_json_arg: str,
+        eng: str,
+        skip_footnotes: bool,
+        repeat_tbl_hdr: bool,
+        ai_kaiti_on: bool,
+        ai_kaiti_thresh: float,
+    ):
         from collections import deque
 
         style_map_file_path: Path | None = None
@@ -283,7 +495,7 @@ async def upload_and_run_ocr(
                     ocr_progress_dict[stem]["message"] = "任務已由使用者取消"
                     return
 
-                output_dir = PATHS.root / "data" / "03_output"
+                output_dir = _resolve_ocr_output_dir()
                 backup_dir = output_dir / "backup_originals"
                 output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -299,6 +511,17 @@ async def upload_and_run_ocr(
                         except Exception:
                             pass
 
+                mappings_dir = _get_font_mappings_dir()
+                mappings_dir.mkdir(parents=True, exist_ok=True)
+                style_map_json_text = _json.dumps(eff_style_map, ensure_ascii=False, indent=2)
+                style_map_file_path = mappings_dir / f"style_mapping_{tid}.json"
+                style_map_file_path.write_text(style_map_json_text, encoding="utf-8")
+
+                safe_stem_key = _sanitize_file_id(stem)
+                if safe_stem_key and eff_style_map:
+                    stem_sm_path = mappings_dir / f"_stem_{safe_stem_key}_style_mapping.json"
+                    stem_sm_path.write_text(style_map_json_text, encoding="utf-8")
+
                 cmd = [
                     sys.executable,
                     "-m",
@@ -311,17 +534,17 @@ async def upload_and_run_ocr(
                     stem,
                     "--engine",
                     eng,
+                    "--fonts_json",
+                    fonts_json_arg,
+                    "--preserve-inline-formatting",
+                    "--strip-front-matter",
+                    "--style_mapping_file",
+                    str(style_map_file_path),
                 ]
                 if skip_footnotes:
                     cmd.append("--no_footnote")
                 if ai_kaiti_on:
                     cmd.extend(["--ai_kaiti", "--ai_kaiti_threshold", str(ai_kaiti_thresh)])
-                if style_map_json:
-                    temp_sm_dir = PATHS.root / "data" / "temp_uploads"
-                    temp_sm_dir.mkdir(parents=True, exist_ok=True)
-                    style_map_file_path = temp_sm_dir / f"style_mapping_{tid}.json"
-                    style_map_file_path.write_text(style_map_json, encoding="utf-8")
-                    cmd.extend(["--style_mapping_file", str(style_map_file_path)])
 
                 proc = await asyncio.create_subprocess_exec(
                     *cmd,
@@ -397,13 +620,21 @@ async def upload_and_run_ocr(
                 ocr_progress_dict[stem]["message"] = docx_msg
                 queue.update_task(tid, progress=92, message=docx_msg)
 
-                md_proc = await asyncio.create_subprocess_exec(
+                md_cmd = [
                     sys.executable,
                     "-m",
                     "src.scripts.md_to_docx",
                     "--files",
                     str(md_file),
                     "--skip-text-postprocess",
+                    "--style-mapping-file",
+                    str(style_map_file_path),
+                ]
+                if repeat_tbl_hdr:
+                    md_cmd.append("--repeat-table-header")
+
+                md_proc = await asyncio.create_subprocess_exec(
+                    *md_cmd,
                     cwd=str(PATHS.root),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -456,9 +687,11 @@ async def upload_and_run_ocr(
             task_id,
             str(input_pdf_path),
             filename_stem,
-            style_mapping,
+            effective_style_map,
+            str(effective_fonts_json),
             engine,
             no_footnote,
+            bool(repeat_table_header),
             ai_kaiti,
             ai_kaiti_threshold,
         )
@@ -476,7 +709,7 @@ async def download_ocr_result(filename_stem: str, ext: str):
     if ext not in ["docx", "md"]:
         raise HTTPException(status_code=400, detail="不支援的檔案格式")
 
-    output_dir = PATHS.root / "data" / "03_output"
+    output_dir = _resolve_ocr_output_dir()
     file_path = output_dir / f"{filename_stem}.{ext}"
 
     if not file_path.exists():
@@ -489,7 +722,7 @@ async def download_ocr_result(filename_stem: str, ext: str):
 @router.get("/api/get_markdown/{filename_stem}")
 async def get_markdown(filename_stem: str):
     """Retrieve Markdown text for outline editor inspection."""
-    output_dir = PATHS.root / "data" / "03_output"
+    output_dir = _resolve_ocr_output_dir()
     md_file = output_dir / f"{filename_stem}.md"
     if not md_file.exists():
         raise HTTPException(status_code=404, detail="Markdown 檔案不存在")
@@ -497,30 +730,170 @@ async def get_markdown(filename_stem: str):
     return {"filename_stem": filename_stem, "content": content}
 
 
+async def _parse_rebuild_request(request: Request) -> MarkdownRebuildRequest:
+    content_type = (request.headers.get("content-type") or "").lower()
+    raw_payload: Dict[str, Any]
+    if "application/json" in content_type:
+        try:
+            body_json = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"無效的 JSON 格式: {exc}")
+        if not isinstance(body_json, dict):
+            raise HTTPException(status_code=422, detail="請求主體必須為 JSON 物件")
+        raw_payload = body_json
+    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        form = await request.form()
+        raw_sm = form.get("style_mapping")
+        parsed_sm: Optional[Dict[str, Any]] = None
+        if isinstance(raw_sm, str) and raw_sm.strip():
+            try:
+                loaded = _json.loads(raw_sm)
+                if isinstance(loaded, dict):
+                    parsed_sm = loaded
+            except Exception:
+                parsed_sm = None
+        raw_fid = form.get("file_id")
+        raw_payload = {
+            "content": form.get("content"),
+            "repeat_table_header": _parse_bool_flag(form.get("repeat_table_header"), False),
+            "file_id": str(raw_fid) if isinstance(raw_fid, str) and raw_fid.strip() else None,
+            "style_mapping": parsed_sm,
+        }
+    else:
+        raw_body = await request.body()
+        try:
+            body_json = _json.loads(raw_body.decode("utf-8"))
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"無法解析請求內容: {exc}")
+        if not isinstance(body_json, dict):
+            raise HTTPException(status_code=422, detail="請求主體必須為 JSON 物件")
+        raw_payload = body_json
+
+    try:
+        return MarkdownRebuildRequest.model_validate(raw_payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors())
+
+
+def _resolve_rebuild_style_mapping(
+    filename_stem: str,
+    explicit_style_mapping: Optional[Dict[str, Any]],
+    file_id: Optional[str],
+) -> Dict[str, Any]:
+    resolved_file_id = file_id
+    if not resolved_file_id:
+        prog_entry = ocr_progress_dict.get(filename_stem) or {}
+        if isinstance(prog_entry, dict) and prog_entry.get("file_id"):
+            resolved_file_id = str(prog_entry["file_id"])
+    if not resolved_file_id:
+        try:
+            rec = get_task_queue().get_task_by_stem(filename_stem)
+            if rec and isinstance(rec.payload, dict) and rec.payload.get("file_id"):
+                resolved_file_id = str(rec.payload["file_id"])
+        except Exception:
+            pass
+
+    session_fonts_path = _get_session_fonts_path(resolved_file_id)
+    effective = _build_effective_style_mapping(explicit_style_mapping, session_fonts_path)
+
+    if not effective:
+        safe_stem_key = _sanitize_file_id(filename_stem)
+        if safe_stem_key:
+            stem_sm_path = _get_font_mappings_dir() / f"_stem_{safe_stem_key}_style_mapping.json"
+            if stem_sm_path.exists():
+                try:
+                    loaded = _json.loads(stem_sm_path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        effective = _build_effective_style_mapping(loaded, session_fonts_path)
+                except Exception:
+                    pass
+    return effective
+
+
 @router.post("/api/update_and_rebuild_docx/{filename_stem}", response_model=MarkdownRebuildResponse)
-async def update_and_rebuild_docx(filename_stem: str, update: MarkdownRebuildRequest):
-    """Save modified Markdown content and re-trigger Word document conversion."""
-    output_dir = PATHS.root / "data" / "03_output"
-    md_file = output_dir / f"{filename_stem}.md"
-    docx_file = output_dir / f"{filename_stem}.docx"
+async def update_and_rebuild_docx(filename_stem: str, request: Request):
+    """Save modified Markdown content and atomically re-trigger Word document conversion."""
+    safe_stem = Path(filename_stem).name
+    if not safe_stem or safe_stem != filename_stem or safe_stem in (".", ".."):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
-    md_file.write_text(update.content, encoding="utf-8")
+    rebuild_req = await _parse_rebuild_request(request)
 
-    md_proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "src.scripts.md_to_docx",
-        "--files",
-        str(md_file),
-        cwd=str(PATHS.root),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    _, md_err = await md_proc.communicate()
+    output_dir = _resolve_ocr_output_dir()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    md_file = output_dir / f"{safe_stem}.md"
+    docx_file = output_dir / f"{safe_stem}.docx"
+    temp_docx_file = output_dir / f"{safe_stem}.rebuilding_{uuid.uuid4().hex}.docx"
 
-    if md_proc.returncode != 0 or not docx_file.exists():
-        err_detail = md_err.decode(errors="replace").strip() if md_err else ""
-        raise HTTPException(status_code=500, detail=f"Word (.docx) 重新產生失敗: {err_detail[:150]}")
+    md_file.write_text(rebuild_req.content, encoding="utf-8")
+
+    mappings_dir = _get_font_mappings_dir()
+    mappings_dir.mkdir(parents=True, exist_ok=True)
+    temp_style_file = mappings_dir / f"_rebuild_sm_{uuid.uuid4().hex}.json"
+
+    try:
+        effective_style_map = _resolve_rebuild_style_mapping(
+            filename_stem=safe_stem,
+            explicit_style_mapping=rebuild_req.style_mapping,
+            file_id=rebuild_req.file_id,
+        )
+        temp_style_file.write_text(
+            _json.dumps(effective_style_map, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+
+        cmd: List[str] = [
+            sys.executable,
+            "-m",
+            "src.scripts.md_to_docx",
+            "--files",
+            str(md_file),
+            "--skip-text-postprocess",
+            "--style-mapping-file",
+            str(temp_style_file),
+            "--output",
+            str(temp_docx_file),
+        ]
+        if rebuild_req.repeat_table_header:
+            cmd.append("--repeat-table-header")
+
+        md_proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(PATHS.root),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, md_err = await md_proc.communicate()
+
+        temp_valid = temp_docx_file.exists() and temp_docx_file.stat().st_size > 0
+        if md_proc.returncode != 0 or not temp_valid:
+            err_detail = md_err.decode(errors="replace").strip() if md_err else ""
+            if temp_docx_file.exists():
+                try:
+                    temp_docx_file.unlink()
+                except OSError:
+                    pass
+            raise HTTPException(
+                status_code=500,
+                detail=f"Word (.docx) 重新產生失敗: {err_detail[:150]}" if err_detail else "Word (.docx) 重新產生失敗",
+            )
+
+        os.replace(str(temp_docx_file), str(docx_file))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if temp_docx_file.exists():
+            try:
+                temp_docx_file.unlink()
+            except OSError:
+                pass
+        raise HTTPException(status_code=500, detail=f"Word (.docx) 重新產生失敗: {str(exc)[:150]}")
+    finally:
+        if temp_style_file.exists():
+            try:
+                temp_style_file.unlink()
+            except OSError:
+                pass
 
     return {"status": "success", "message": "已成功更新 Markdown 並重新套用樣式產生 Word 文件！"}
 
@@ -528,7 +901,7 @@ async def update_and_rebuild_docx(filename_stem: str, update: MarkdownRebuildReq
 @router.post("/api/scan_fonts", response_model=FontScanResponse)
 async def scan_fonts(request: Request):
     """
-    掃描 PDF 字型與 template.docx 段落樣式。
+    掃描 PDF 字型與 template.docx 段落/字元樣式。
     前端在「字體審查」Modal 開啟前點擊調用。
     Body JSON: { "file_id": "...", "filename_orig": "..." }
     """
@@ -541,7 +914,7 @@ async def scan_fonts(request: Request):
 
     pdf_path = None
     if file_id:
-        candidate = PATHS.input_dir / file_id
+        candidate = PATHS.input_dir / Path(file_id).name
         if candidate.exists():
             pdf_path = str(candidate)
 
@@ -556,7 +929,11 @@ async def scan_fonts(request: Request):
     active_template = resolve_active_template_path()
     template_path = str(active_template) if active_template else None
 
-    fonts_json_path = str(PATHS.fonts_json_path)
+    session_fonts_path = _get_session_fonts_path(file_id)
+    if session_fonts_path is not None and session_fonts_path.exists():
+        fonts_json_path = str(session_fonts_path)
+    else:
+        fonts_json_path = str(PATHS.fonts_json_path)
 
     try:
         result = await asyncio.to_thread(
@@ -754,39 +1131,82 @@ async def suggest_font_mappings(request: Request):
 
 
 @router.post("/api/save_font_mapping", response_model=FontMappingSaveResponse)
-async def save_font_mapping_endpoint(request: Request):
+async def save_font_mapping_endpoint(payload: FontMappingSaveRequest) -> FontMappingSaveResponse:
     """
-    儲存人工審查後的字型 -> 樣式 fonts.json。
-    Body JSON: { "mapping": { "FontName": {"role": "H2", "docx_style": "標題 2"}, ... }, "remove_keys": ["FontName", ...] }
+    儲存人工審查後的字型與行內字元格式對應至工作階段隔離設定檔
+    (`PATHS.scratch_dir/font_mappings/{safe_file_id}.json`)，並產生 `--style-mapping-file` JSON。
     """
+    import inspect
     from src.scripts.gemma_layout_assistant import sanitize_diagnostic_text
     from src.scripts.pdf_font_analyzer import save_fonts_json
 
-    data = await request.json()
-    mapping_raw: dict = data.get("mapping", {})
-    remove_keys: list = data.get("remove_keys", [])
+    mapping_raw = payload.mapping or {}
+    remove_keys = payload.remove_keys or []
+    norm_inline = (
+        _normalize_inline_style_mapping(payload.inline_style_mapping)
+        if payload.inline_style_mapping is not None
+        else None
+    )
 
-    if not mapping_raw and not remove_keys:
-        return {"status": "success", "saved": 0, "message": "無變更項目需要儲存"}
+    if not mapping_raw and not remove_keys and norm_inline is None:
+        return FontMappingSaveResponse(
+            status="success",
+            saved=0,
+            removed=0,
+            message="無變更項目需要儲存",
+        )
 
-    mapping = {}
+    mapping: Dict[str, Dict[str, Any]] = {}
     for font_name, info in mapping_raw.items():
         mapping[font_name] = {
-            "role": info.get("role"),
-            "docx_style": info.get("docx_style"),
-            "mapped_by": "user",
+            "role": info.role,
+            "docx_style": info.docx_style,
+            "mapped_by": info.mapped_by or "user",
         }
 
-    fonts_json_path = str(PATHS.fonts_json_path)
+    session_fonts_path = _get_session_fonts_path(payload.file_id) or (
+        _get_font_mappings_dir() / "default_session.json"
+    )
+    session_fonts_path.parent.mkdir(parents=True, exist_ok=True)
+
     try:
-        save_fonts_json(fonts_json_path, mapping, remove_keys=remove_keys)
+        save_sig = inspect.signature(save_fonts_json)
+        if "inline_style_mapping" in save_sig.parameters:
+            save_kwargs: Dict[str, Any] = {
+                "remove_keys": remove_keys,
+                "inline_style_mapping": norm_inline,
+            }
+            save_fonts_json(str(session_fonts_path), mapping, **save_kwargs)
+        else:
+            if not session_fonts_path.exists():
+                session_fonts_path.write_text("{}", encoding="utf-8")
+            save_fonts_json(str(session_fonts_path), mapping, remove_keys=remove_keys)
+            if norm_inline is not None:
+                try:
+                    cur_data = _json.loads(session_fonts_path.read_text(encoding="utf-8"))
+                except Exception:
+                    cur_data = {}
+                if not isinstance(cur_data, dict):
+                    cur_data = {}
+                cur_data["_inline_style_mapping"] = norm_inline
+                session_fonts_path.write_text(
+                    _json.dumps(cur_data, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+
+        effective_sm = _build_effective_style_mapping(None, session_fonts_path)
+        style_mapping_out = session_fonts_path.parent / f"{session_fonts_path.stem}_style_mapping.json"
+        style_mapping_out.write_text(
+            _json.dumps(effective_sm, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
     except Exception as e:
         safe_err = sanitize_diagnostic_text(e)
-        raise HTTPException(status_code=500, detail=f"儲存 fonts.json 失敗 ({type(e).__name__}): {safe_err}")
+        raise HTTPException(status_code=500, detail=f"儲存工作階段字型設定失敗 ({type(e).__name__}): {safe_err}")
 
-    return {
-        "status": "success",
-        "saved": len(mapping),
-        "removed": len(remove_keys),
-        "message": f"已儲存字體樣式對應設定（更新 {len(mapping)} 筆，重置 {len(remove_keys)} 筆）",
-    }
+    return FontMappingSaveResponse(
+        status="success",
+        saved=len(mapping),
+        removed=len(remove_keys),
+        message=f"已儲存字體與行內格式對應設定（更新 {len(mapping)} 筆，重置 {len(remove_keys)} 筆）",
+    )

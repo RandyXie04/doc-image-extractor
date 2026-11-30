@@ -7,12 +7,15 @@
 # // - Comprehensive conversion auditing and tracking
 # // ==============================================================================
 
+from __future__ import annotations
+
 import os
 import re
 import json
+import difflib
 from pathlib import Path
 from collections import Counter
-from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence, TYPE_CHECKING
+from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence, Set, TYPE_CHECKING
 
 # pyrefly: ignore [missing-import]
 import fitz
@@ -20,17 +23,6 @@ from src.scripts.gemma_layout_assistant import DEFAULT_GEMMA_MODEL, gemma_availa
 
 if TYPE_CHECKING:
     from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
-else:
-    try:
-        from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
-    except ImportError:
-        try:
-            from pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
-        except ImportError:
-            BookAST = Any
-            SectionAdapter = Any
-            SectionUnit = Any
-            ParagraphUnit = Any
 
 try:
     from src.founder_tools.core.toc_parser import (
@@ -129,9 +121,10 @@ except ImportError:
         _line_core_y_bounds = None
         stitch_physical_lines = None
 
-_fonts_json: Optional[str] = os.path.normpath(
+_DEFAULT_CONFIG_FONTS_JSON: str = os.path.normpath(
     os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json')
 )
+_fonts_json: Optional[str] = _DEFAULT_CONFIG_FONTS_JSON
 
 from src.extraction.citation_and_footnote_utils import (
     CIRCLED_MAP,
@@ -172,21 +165,32 @@ _SENTENCE_PUNCT_RE = re.compile(r'[。，；？！“”‘’：:]')
 _STYLE_HEADING1_RE = re.compile(r'標題\s*1|heading\s*1', re.I)
 _STYLE_HEADING2_RE = re.compile(r'標題\s*2|heading\s*2', re.I)
 _STYLE_HEADING3_RE = re.compile(r'標題\s*3|heading\s*3', re.I)
+_STYLE_HEADING4_RE = re.compile(r'標題\s*4|heading\s*4', re.I)
 _STYLE_CAPTION_RE = re.compile(r'圖說|图说|caption', re.I)
 _STYLE_KAI_RE = re.compile(r'楷|kai', re.I)
 
-_H1_PART_RE = re.compile(r'^(?:[上下中]\s*篇(?:\s+[^\n]+)?)$')
+_H1_PART_RE = re.compile(
+    r'^(?:[上下中]\s*篇(?:[\s\u3000:：]+[^\n]+)?|第[一二三四五六七八九十百零\d]+[篇编編](?:[\s\u3000:：]+[^\n]+)?|Part\s*\d+(?:[\s\u3000:：]+[^\n]+)?)$',
+    re.I,
+)
+_PART_DETECT_RE = re.compile(
+    r'^(?:[上下中]\s*篇(?:[\s\u3000:：]+[^\n]+)?|第[一二三四五六七八九十百零\d]+[篇编編](?!论文|文章|报告|报道|文献|综述|研究|小说|日记|故事|消息)(?:[\s\u3000:：]+[^\n]+|[^\n]{0,20})?|Part\s*(?:\d+|[IVX]+)(?:[\s\u3000:：]+[^\n]+)?)$',
+    re.I,
+)
 _H1_SPECIAL_RE = re.compile(r'^(?:目\s*录|目录|序|后\s*记|后记|结\s*语|结语|主要参考文献)$')
-_H1_CHAPTER_RE = re.compile(r'^(?:第[一二三四五六七八九十百零\d]+[章卷篇]|(?:Chapter|Part)\s*\d+)(?:\s+[^\n]+)?$', re.I)
-_H2_SECTION_RE = re.compile(r'^第[一二三四五六七八九十百零\d]+[节節回讲講](?:\s+[^\n]+)?$')
+_H1_CHAPTER_RE = re.compile(
+    r'^(?:第[一二三四五六七八九十百零\d]+[章卷]|Chapter\s*\d+)(?:[\s\u3000:：]+[^\n]+)?$',
+    re.I,
+)
+_H2_SECTION_RE = re.compile(r'^第[一二三四五六七八九十百零\d]+[节節回讲講](?:[\s\u3000:：]+[^\n]+)?$')
 _H2_NUM_RE = re.compile(r'^[一二三四五六七八九十百]+[、.· ][^\n]{2,30}$')
 _H2_INT_SPACE_RE = re.compile(r'^\d+[\s\u3000]+[\u4e00-\u9fff]{2,15}$')
 _H2_DECIMAL_RE = re.compile(r'^\d+\.\d+(?:[\s\u3000]+[^\n]{1,40})?$')
 _H3_DECIMAL_RE = re.compile(r'^\d+\.\d+\.\d+(?:[\s\u3000]+[^\n]{1,40})?$')
-_LIST_NUM_PREFIX_RE = re.compile(r'^\d+[、.·](?!\d)')
+_LIST_NUM_PREFIX_RE = re.compile(r'^\d+[、.．·](?!\d)')
 _H3_SUB_RE1 = re.compile(r'^[（(][一二三四五六七八九十\d]+[)）]')
 _CHART_TABLE_END_RE = re.compile(r'示意图|表$')
-_CIRCLED_START_RE = re.compile(r'^[①-⑩]')
+_CIRCLED_START_RE = re.compile(r'^[①-⑳]')
 _IMG_PLACEHOLDER_RE = re.compile(r'!\[__IMG_PLACEHOLDER_(\d+)_(\d+)__\]\(\)')
 _STANDALONE_HEADING_LINE_RE = re.compile(
     r'^(?:\d+[\s\u3000]+[\u4e00-\u9fff]{2,15}|\d+\.\d+(?:\.\d+)?[\s\u3000]+[\u4e00-\u9fff]{2,25}|第[一二三四五六七八九十百零\d]+[章节節篇卷][\s\u3000]*[^\n]{0,25})$'
@@ -196,19 +200,133 @@ _TRAILING_HEADING_SPLIT_RE = re.compile(
 )
 _TERMINAL_PUNCT_RE = re.compile(r'(?:[。！？!?…]+|(?<=[\u4e00-\u9fff])．|(?<!\d)(?:18|19|20)\d{2}．)[”’」』）)\]】]*$')
 _TRAILING_MARK_RE = re.compile(r'(?:\[\d+(?:[-–,，]\d+)*\]|[①-⑳]|\^\[\d+\])+$')
+_PARA_STRONG_START_PREFIX_RE = re.compile(
+    r'^(?:'
+    r'[\[［【]\s*\d+\s*[\]］】](?![，。；：、,.])'
+    r'|[一二三四五六七八九十百]+[、.．](?![0-9%％])'
+    r'|第[一二三四五六七八九十百零\d]+[章节節回讲講篇卷]'
+    r'|[•●◆■※★]|-\s+'
+    r')'
+)
+_PARA_WEAK_START_PREFIX_RE = re.compile(
+    r'^(?:'
+    r'(?!(?:18|19|20)\d{2}[.．])[（(]?[一二三四五六七八九十\d]+[)）]'
+    r'|(?!(?:18|19|20)\d{2}[.．])\d+[、.．](?![0-9%％])'
+    r'|[①-⑳]'
+    r')'
+)
 _PARA_START_PREFIX_RE = re.compile(
     r'^(?:(?!(?:18|19|20)\d{2}[.．])[（(]?[一二三四五六七八九十\d]+[)）、.．](?![0-9%％])|[\[［【]\s*\d+\s*[\]］】](?![，。；：、,.])|[①-⑳]|[•●◆■※★\-])'
 )
+_CLINICAL_FIELD_LABEL_RE = (
+    r'(?:主[诉訴]|现病史|現病史|既往史|个人史|個人史|婚育史|月经史|月經史|家族史|过敏史|過敏史|'
+    r'体格检查|體格檢查|查[体體]|专科检查|專科檢查|辅助检查|輔助檢查|实验室检查|實驗室檢查|'
+    r'影像学检查|影像學檢查|中医四诊|中醫四診|舌[脉脈]|西医诊断|西醫診斷|中医诊断|中醫診斷|'
+    r'初步诊断|初步診斷|临床诊断|臨床診斷|[诊診][断斷]|辨[证證]|治[法则則]|方[药藥]|处方|處方|'
+    r'[组組]成|方解|用法|煎服法|[调調][护護]|[医醫][嘱囑]|[诊診][疗療][经經][过過]|'
+    r'治[疗療][经經][过過]|[复複二三四五][诊診]|按[语語]|[随隨][访訪]|[转轉][归歸]|[预預]后|'
+    r'一般情况|一般情況|病例摘要|临床资料|臨床資料|病案摘要|基本情况|基本情況|'
+    r'病例\s*(?:\d+|[一二三四五六七八九十]+)?)[：:]'
+)
+_PARA_SPLIT_LINE_RE = re.compile(
+    rf'^(?:'
+    rf'[一二三四五六七八九十百]+[、.．](?![0-9%％])'
+    rf'|(?!(?:18|19|20)\d{{2}}[.．])\d+[.．](?![0-9%％])'
+    rf'|[ⅠⅡⅢⅣⅤ]+(?:级|級)[：:]'
+    rf'|(?!(?:18|19|20)\d{{2}}[.．])[（(][一二三四五六七八九十\d]+[)）]'
+    rf'|[①-⑳]'
+    rf'|{_CLINICAL_FIELD_LABEL_RE}'
+    rf')'
+)
 _OPEN_PUNCT_RE = re.compile(r'[《“（(\[〈]$')
+_REF_BRACKET_LABEL_RE = re.compile(r'^【(?:参考文献|參考文獻)】$')
+_CONTROL_STRIP_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f]')
+_HANZI_CLASS = r'\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff'
+_HANZI_HANZI_SPACE_RE = re.compile(rf'(?<=[{_HANZI_CLASS}]) +(?=[{_HANZI_CLASS}])')
+_HANZI_ALNUM_SPACE_RE = re.compile(
+    rf'(?<=[{_HANZI_CLASS}]) +(?=[A-Za-z0-9])|(?<=[A-Za-z0-9]) +(?=[{_HANZI_CLASS}])'
+)
+_ITALIC_FONT_NAME_RE = re.compile(r'(?:italic|oblique|slant|\bital\b|[-_]it(?:al)?$|[-_]i$)', re.I)
+_CJK_KAITI_FONT_RE = re.compile(r'(?:kai|楷|fangsong|仿宋|fzfs|fzkt)', re.I)
+_CIRCLED_FN_ONLY_RE = re.compile(r'^[\u2460-\u2473\s]+$')
+_FIG_CAPTION_PREFIX_RE = re.compile(
+    r'^(?:图|圖|Fig(?:ure)?\.?)\s*\d+|^[（(]?[a-zA-Z\d][)）.]\s*\S',
+    re.I,
+)
+_FRONT_MATTER_COPYRIGHT_GROUPS: Tuple[Tuple[str, ...], ...] = (
+    ("图书在版编目", "圖書在版編目"),
+    ("cip数据", "cip數據"),
+    ("isbn",),
+    ("印张", "印張"),
+    ("字数", "字數"),
+    ("开本", "開本"),
+)
 
+
+
+def _clean_control_chars(text: str) -> str:
+    """Convert \x08{2,} leader runs to '...' before stripping control chars."""
+    if not text:
+        return ""
+    text = re.sub(r'\x08{2,}', '...', text)
+    return _CONTROL_STRIP_RE.sub('', text)
+
+
+def _normalize_hanzi_spaces(text: str) -> str:
+    """
+    Strip spurious halfwidth spaces strictly between Hanzi <-> Hanzi/alnum,
+    preserving English word spacing, fullwidth \u3000, and leading numbered heading spaces.
+    """
+    if not text or " " not in text:
+        return text
+    # Protect leading numbered heading space (e.g. '4 讨论', '4.1 讨论')
+    prefix = ""
+    rest = text
+    m_lead = re.match(r'^(\s*\d+(?:\.\d+)* +)(?=[\u4e00-\u9fff])', text)
+    if m_lead:
+        prefix = m_lead.group(1)
+        rest = text[len(prefix):]
+    rest = _HANZI_HANZI_SPACE_RE.sub('', rest)
+    rest = _HANZI_ALNUM_SPACE_RE.sub('', rest)
+    return prefix + rest
+
+
+def _is_standalone_merged_heading_line(
+    ln_txt: str,
+    ln_x1: float,
+    ln_sz: float,
+    page_text_max_x1: float,
+) -> bool:
+    if _STANDALONE_HEADING_LINE_RE.match(ln_txt):
+        return True
+    if (
+        _H2_NUM_RE.match(ln_txt)
+        and not _SENTENCE_PUNCT_RE.search(ln_txt)
+        and not re.search(r'[、，；：。！？\-—]$', ln_txt)
+        and (page_text_max_x1 <= 0.0 or ln_x1 < page_text_max_x1 - max(ln_sz * 2.0, 20.0))
+    ):
+        return True
+    return False
 
 
 def _split_merged_heading_blocks(blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Splits multi-line text blocks when PyMuPDF merges a standalone heading line
-    (e.g. '1　临床资料' or '4 　讨论' whose tall font ascender touches the previous paragraph's bottom)
-    into an adjacent body text block.
+    (e.g. '1　临床资料', '4 　讨论', '一、临床表现') or paragraph-splitting line
+    (_PARA_SPLIT_LINE_RE: 'Ⅰ级：...', '主诉：...', '1．...') into an adjacent block,
+    keeping subsequent wrapped lines attached to the new group.
     """
+    page_text_max_x1 = 0.0
+    for b in blocks:
+        if b.get("type") != 0:
+            continue
+        for ln in b.get("lines", []):
+            ln_txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
+            if len(ln_txt) > 12:
+                lb = ln.get("bbox") or b.get("bbox")
+                if lb and len(lb) >= 4:
+                    page_text_max_x1 = max(page_text_max_x1, float(lb[2]))
+
     expanded: List[Dict[str, Any]] = []
     for b in blocks:
         if b.get("type") != 0:
@@ -219,28 +337,82 @@ def _split_merged_heading_blocks(blocks: List[Dict[str, Any]]) -> List[Dict[str,
             expanded.append(b)
             continue
 
-        has_heading_line = any(
-            _STANDALONE_HEADING_LINE_RE.match(
-                "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
-            )
-            for ln in lines
-        )
-        if not has_heading_line:
+        needs_split = False
+        for idx, ln in enumerate(lines):
+            ln_txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
+            lb = ln.get("bbox") or b.get("bbox", [0, 0, 0, 0])
+            ln_x1 = float(lb[2]) if len(lb) >= 4 else 0.0
+            ln_szs = [float(s.get("size", 10.5) or 10.5) for s in ln.get("spans", [])]
+            ln_sz = sum(ln_szs) / len(ln_szs) if ln_szs else 10.5
+            if _is_standalone_merged_heading_line(ln_txt, ln_x1, ln_sz, page_text_max_x1):
+                needs_split = True
+                break
+            if idx > 0 and _PARA_SPLIT_LINE_RE.match(ln_txt):
+                needs_split = True
+                break
+
+        if not needs_split:
             expanded.append(b)
             continue
 
         cur_group: List[Dict[str, Any]] = []
         for ln in lines:
             ln_txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
-            if _STANDALONE_HEADING_LINE_RE.match(ln_txt):
+            lb = ln.get("bbox") or b.get("bbox", [0, 0, 0, 0])
+            ln_x1 = float(lb[2]) if len(lb) >= 4 else 0.0
+            ln_szs = [float(s.get("size", 10.5) or 10.5) for s in ln.get("spans", [])]
+            ln_sz = sum(ln_szs) / len(ln_szs) if ln_szs else 10.5
+
+            if _is_standalone_merged_heading_line(ln_txt, ln_x1, ln_sz, page_text_max_x1):
                 if cur_group:
                     grp_bbox = _union_bboxes([g.get("bbox") for g in cur_group if g.get("bbox")]) or b.get("bbox", [0, 0, 0, 0])
                     expanded.append({"type": 0, "bbox": grp_bbox, "lines": cur_group})
                     cur_group = []
                 ln_bbox = list(ln.get("bbox", b.get("bbox", [0, 0, 0, 0])))
                 expanded.append({"type": 0, "bbox": ln_bbox, "lines": [ln]})
-            else:
-                cur_group.append(ln)
+                continue
+
+            if cur_group and ln_txt and _PARA_SPLIT_LINE_RE.match(ln_txt):
+                prev_ln = cur_group[-1]
+                prev_txt = "".join(s.get("text", "") for s in prev_ln.get("spans", [])).strip()
+                prev_bbox = prev_ln.get("bbox") or b.get("bbox", [0, 0, 0, 0])
+                prev_x1 = float(prev_bbox[2]) if len(prev_bbox) >= 4 else 0.0
+                prev_szs = [float(s.get("size", 10.5) or 10.5) for s in prev_ln.get("spans", [])]
+                prev_sz = sum(prev_szs) / len(prev_szs) if prev_szs else 10.5
+
+                prev_no_mark = _TRAILING_MARK_RE.sub('', prev_txt)
+                prev_has_term = bool(_TERMINAL_PUNCT_RE.search(prev_no_mark) or _is_cross_page_terminal(prev_txt))
+                prev_non_full = bool(page_text_max_x1 > 0.0 and prev_x1 < page_text_max_x1 - max(prev_sz * 2.0, 20.0))
+                prev_is_short_item = bool(
+                    _PARA_SPLIT_LINE_RE.match(prev_txt)
+                    and len(prev_txt) <= 25
+                    and not re.search(r'[，、\-—]$', prev_txt)
+                )
+
+                is_weak_split = bool(
+                    _PARA_WEAK_START_PREFIX_RE.match(ln_txt)
+                    and not _PARA_STRONG_START_PREFIX_RE.match(ln_txt)
+                )
+                group_txt = "".join("".join(s.get("text", "") for s in g.get("spans", [])).strip() for g in cur_group)
+                group_first = "".join(s.get("text", "") for s in cur_group[0].get("spans", [])).strip()
+                group_unclosed = (len(cur_group) <= 6) and _has_unclosed_delimiters(group_txt)
+                group_hanging_bib = bool(
+                    len(cur_group) <= 6
+                    and re.match(r'^[\[［【]\s*\d+\s*[\]］】]', group_first)
+                    and not prev_has_term
+                )
+                prev_hyphen = bool(re.search(r'[A-Za-z]-$', prev_txt))
+
+                if (prev_has_term or prev_non_full or prev_is_short_item) and not (
+                    is_weak_split and (group_unclosed or group_hanging_bib or prev_hyphen)
+                ):
+                    grp_bbox = _union_bboxes([g.get("bbox") for g in cur_group if g.get("bbox")]) or b.get("bbox", [0, 0, 0, 0])
+                    expanded.append({"type": 0, "bbox": grp_bbox, "lines": cur_group})
+                    cur_group = [ln]
+                    continue
+
+            cur_group.append(ln)
+
         if cur_group:
             grp_bbox = _union_bboxes([g.get("bbox") for g in cur_group if g.get("bbox")]) or b.get("bbox", [0, 0, 0, 0])
             expanded.append({"type": 0, "bbox": grp_bbox, "lines": cur_group})
@@ -317,16 +489,29 @@ def _compute_dominant_font_and_size(
     return dominant_font, avg_size
 
 
+def _is_part_heading_candidate(text: str) -> bool:
+    """Return True when text looks like a structural Part heading ('上篇', '第一篇 总论', 'Part 1')."""
+    s = _clean_control_chars(text).strip()
+    if not s or len(s) > 35 or _TOC_LINE_RE.search(s):
+        return False
+    if _SENTENCE_PUNCT_RE.search(s) or re.search(r'[的了在和与。！？；，、/｜|]$', s):
+        return False
+    if re.search(r'[:：|｜/]', s) and len(s) <= 30 and re.match(r'^[上下中]篇[:：|｜]', s):
+        return False
+    return bool(_PART_DETECT_RE.match(s))
+
+
 def build_document_profile(doc: fitz.Document) -> dict:
     """
     毫秒級全書特徵探勘：
-    1. 統計正文基準字級 (body_size)、主字體 (body_font)
+    1. 統計正文基準字級 (body_size)、主字體 (body_font) 與動態階層標記 (has_part_level)
     2. 結合 PDF 原生書籤 (doc.get_toc()) 與目錄頁解析 (toc_parser) 建立全書標題索引
     """
     font_counter = Counter()
     size_counter = Counter()
     toc_index = {}
     is_native_toc = False
+    has_part_level = False
 
     # 1A. 優先提取 PDF 內建書籤 (若有內建書籤，準確率 100% 且耗時 0ms)
     try:
@@ -338,46 +523,77 @@ def build_document_profile(doc: fitz.Document) -> dict:
         for item in raw_toc:
             if len(item) >= 3:
                 level, title, page_num = item[0], item[1], item[2]
-                norm_t = _normalize_title(str(title))
+                title_str = str(title).strip()
+                if _is_part_heading_candidate(title_str):
+                    has_part_level = True
+                norm_t = _normalize_title(title_str)
                 if norm_t:
-                    toc_index[norm_t] = {"level": min(int(level), 3), "page": int(page_num)}
+                    toc_index[norm_t] = {"level": max(1, min(int(level), 4)), "page": int(page_num)}
         if toc_index:
             is_native_toc = True
 
-    # 1B. 若無內建書籤，呼叫專案既有的 toc_parser 解析目錄頁
-    if not toc_index and find_toc_pages_vector and parse_toc_entries_from_blocks_vector and build_toc_index:
-        try:
-            toc_start, toc_end = find_toc_pages_vector(doc)
-            if toc_start is not None:
-                toc_entries = []
-                for p_idx in range(toc_start, (toc_end or toc_start) + 1):
-                    blocks = getattr(doc[p_idx], "get_text")("dict").get("blocks", [])
-                    toc_entries.extend(parse_toc_entries_from_blocks_vector(blocks))
-                if toc_entries:
-                    parsed_idx = build_toc_index(toc_entries)
-                    if parsed_idx:
-                        toc_index = parsed_idx
-        except Exception:
-            pass
-
-    # 2. 抽樣前 35 頁統計「正文基準字體與字級」
+    # 2. 抽樣前 35 頁統計「正文基準字體、字級」並偵測全書是否存在「篇」層級
     sample_indices = range(min(len(doc), 35))
     for p_idx in sample_indices:
         try:
-            page_dict = getattr(doc[p_idx], "get_text")("dict")
+            page = doc[p_idx]
+            page_h = float(getattr(getattr(page, "rect", None), "height", 800.0) or 800.0)
+            page_w = float(getattr(getattr(page, "rect", None), "width", 595.0) or 595.0)
+            page_dict = getattr(page, "get_text")("dict")
         except Exception:
             continue
         for b in page_dict.get("blocks", []):
             if b.get("type") != 0:
                 continue
+            bb = b.get("bbox", [0, 0, 0, 0])
+            in_header_band = len(bb) >= 4 and float(bb[3]) <= page_h * 0.13
             for line in b.get("lines", []):
+                line_text_parts = []
+                line_max_sz = 0.0
                 for span in line.get("spans", []):
-                    txt = span.get("text", "").strip()
+                    raw_txt = span.get("text", "")
+                    txt = raw_txt.strip()
+                    if txt:
+                        line_text_parts.append(raw_txt)
+                    line_max_sz = max(line_max_sz, float(span.get("size", 0.0) or 0.0))
                     if len(txt) >= 5:  # 以長句統計正文特徵
                         sz = round(span.get("size", 10.5) * 2) / 2
                         fn = (span.get("font") or "").split("+", 1)[-1].lower()
                         size_counter[sz] += len(txt)
                         font_counter[fn] += len(txt)
+                if not has_part_level and line_text_parts and (
+                    not in_header_band or (line_max_sz >= 12.5 and not is_page_header(b, page_h, page_w))
+                ):
+                    line_txt = "".join(line_text_parts).strip()
+                    if _is_part_heading_candidate(line_txt):
+                        has_part_level = True
+
+    # 1B. 若無內建書籤，呼叫專案既有的 toc_parser 解析目錄頁（跨頁合併以統一 has_part_level）
+    if not toc_index and find_toc_pages_vector and parse_toc_entries_from_blocks_vector and build_toc_index:
+        try:
+            toc_start, toc_end = find_toc_pages_vector(doc)
+            if toc_start is not None:
+                all_toc_blocks = []
+                for p_idx in range(toc_start, (toc_end or toc_start) + 1):
+                    blocks = getattr(doc[p_idx], "get_text")("dict").get("blocks", [])
+                    all_toc_blocks.extend(blocks)
+                if all_toc_blocks:
+                    toc_entries = parse_toc_entries_from_blocks_vector(
+                        all_toc_blocks,
+                        has_part_level=True if has_part_level else None,
+                    )
+                    if toc_entries:
+                        if any(
+                            _PART_DETECT_RE.match(str(e.get("raw", "")).strip())
+                            or _PART_DETECT_RE.match(str(e.get("title", "")).strip())
+                            for e in toc_entries
+                        ):
+                            has_part_level = True
+                        parsed_idx = build_toc_index(toc_entries)
+                        if parsed_idx:
+                            toc_index = parsed_idx
+        except Exception:
+            pass
 
     body_size = size_counter.most_common(1)[0][0] if size_counter else 10.5
     body_font = font_counter.most_common(1)[0][0] if font_counter else ""
@@ -387,6 +603,7 @@ def build_document_profile(doc: fitz.Document) -> dict:
         "body_font": body_font,
         "toc_index": toc_index,
         "is_native_toc": is_native_toc,
+        "has_part_level": has_part_level,
     }
 
 
@@ -800,7 +1017,7 @@ def _map_ai_review_to_font_suggestion(
     ui_role: Optional[str] = None
     docx_style: Optional[str] = None
     if role == "heading":
-        lvl = level if level in (1, 2, 3) else 2
+        lvl = level if level in (1, 2, 3, 4) else 2
         ui_role = f"H{lvl}"
         docx_style = style_mapping.get(f"h{lvl}") or f"heading {lvl}"
     elif role == "quote":
@@ -830,6 +1047,7 @@ def _parse_retained_ai_font_entry(fval: Dict[str, Any]) -> Optional[Dict[str, An
         "H1": ("heading", 1),
         "H2": ("heading", 2),
         "H3": ("heading", 3),
+        "H4": ("heading", 4),
         "楷體": ("quote", None),
         "楷体": ("quote", None),
         "KAITI": ("quote", None),
@@ -897,6 +1115,7 @@ def _init_layout_audit_data(
             "body_font": body_font,
             "toc_entries": len(toc_index),
             "is_native_toc": doc_profile.get("is_native_toc", False),
+            "has_part_level": bool(doc_profile.get("has_part_level", False)),
         },
     }
 
@@ -981,7 +1200,37 @@ def _detect_bordered_page_tables(page: Any, page_w: float, page_h: float, table_
 def _clean_block_spans_and_extract_text(block: Dict[str, Any]) -> str:
     for line in block.get("lines", []):
         cleaned_spans = clean_span_duplicates(line.get("spans", []))
-        line["spans"] = _normalize_symbol_font_spans(cleaned_spans)
+        normalized_spans = _normalize_symbol_font_spans(cleaned_spans)
+        # Collapse cross-span \x08{2,} runs -> '...' before stripping control characters
+        idx = 0
+        while idx < len(normalized_spans):
+            sp = normalized_spans[idx]
+            txt = sp.get("text", "")
+            if txt and txt.endswith("\x08") and idx + 1 < len(normalized_spans):
+                nxt_txt = normalized_spans[idx + 1].get("text", "")
+                if nxt_txt.startswith("\x08"):
+                    # Merge trailing \x08 run from current span and leading \x08 run from following spans
+                    trail_count = len(txt) - len(txt.rstrip("\x08"))
+                    j = idx + 1
+                    lead_count = 0
+                    while j < len(normalized_spans):
+                        nt = normalized_spans[j].get("text", "")
+                        if nt and all(ch == "\x08" for ch in nt):
+                            lead_count += len(nt)
+                            normalized_spans[j]["text"] = ""
+                            j += 1
+                        elif nt.startswith("\x08"):
+                            l_run = len(nt) - len(nt.lstrip("\x08"))
+                            lead_count += l_run
+                            normalized_spans[j]["text"] = nt[l_run:]
+                            break
+                        else:
+                            break
+                    if trail_count + lead_count >= 2:
+                        sp["text"] = txt[: len(txt) - trail_count] + "..."
+            sp["text"] = _clean_control_chars(sp.get("text", ""))
+            idx += 1
+        line["spans"] = [s for s in normalized_spans if s.get("text", "")]
     return "".join(s.get("text", "") for l in block.get("lines", []) for s in l.get("spans", [])).strip()
 
 
@@ -1370,6 +1619,237 @@ def _stitch_body_lines_into_blocks(
     return repacked_blocks
 
 
+def _y_overlap_ratio(box_a: Sequence[float], box_b: Sequence[float]) -> float:
+    """Compute vertical overlap ratio min(h_a, h_b) denominator between two [x0, y0, x1, y1] boxes."""
+    if len(box_a) < 4 or len(box_b) < 4:
+        return 0.0
+    h_a = max(0.0, float(box_a[3]) - float(box_a[1]))
+    h_b = max(0.0, float(box_b[3]) - float(box_b[1]))
+    min_h = min(h_a, h_b)
+    if min_h <= 0.0:
+        return 0.0
+    ov = min(float(box_a[3]), float(box_b[3])) - max(float(box_a[1]), float(box_b[1]))
+    return ov / min_h
+
+
+def _x_intervals_overlap(a0: float, a1: float, b0: float, b1: float, tol: float = 4.0) -> bool:
+    return min(a1, b1) - max(a0, b0) > -tol
+
+
+def _organize_figure_groups_and_captions(
+    flow_items: List[Dict[str, Any]],
+    body_font: str,
+    body_size: float,
+) -> List[Dict[str, Any]]:
+    """
+    Group Y-overlapping (>= 0.4) figure flow items into horizontal figure_group entries
+    and cluster multi-column captions directly below each figure group by X projection,
+    strictly bounded to <= 2.5*body_size below the group/subfigure, font_size <= body_size,
+    and <= 4 lines per column (or explicit figure/sub-figure caption prefix).
+    """
+    if not flow_items:
+        return flow_items
+
+    # Step 1: Group Y-overlapping (>= 0.4) figures without crossing tables or headings
+    fig_indices = [i for i, it in enumerate(flow_items) if it.get("type") == "figure"]
+    if not fig_indices:
+        return flow_items
+
+    consumed_fig_indices: Set[int] = set()
+    grouped_items: List[Dict[str, Any]] = []
+    fig_group_by_anchor_idx: Dict[int, Dict[str, Any]] = {}
+
+    for idx_pos, i in enumerate(fig_indices):
+        if i in consumed_fig_indices:
+            continue
+        anchor = flow_items[i]
+        group_members = [anchor]
+        consumed_fig_indices.add(i)
+        anchor_bbox = list(anchor.get("bbox", [0.0, 0.0, 0.0, 0.0]))
+        g_y0, g_y1 = float(anchor_bbox[1]), float(anchor_bbox[3])
+
+        for j in fig_indices[idx_pos + 1:]:
+            if j in consumed_fig_indices:
+                continue
+            # Do not merge across tables or obvious heading blocks
+            intervening_blocker = any(
+                flow_items[k].get("type") in ("table", "reconstructed_table")
+                for k in range(i + 1, j)
+            )
+            if intervening_blocker:
+                break
+            cand = flow_items[j]
+            cand_bbox = cand.get("bbox", [0.0, 0.0, 0.0, 0.0])
+            if _y_overlap_ratio((0.0, g_y0, 0.0, g_y1), cand_bbox) >= 0.4:
+                group_members.append(cand)
+                consumed_fig_indices.add(j)
+                g_y0 = min(g_y0, float(cand_bbox[1]))
+                g_y1 = max(g_y1, float(cand_bbox[3]))
+
+        group_members.sort(key=lambda it: float(it.get("bbox", [0.0])[0]))
+        group_bbox = _union_bboxes([m.get("bbox") for m in group_members]) or anchor_bbox
+        fig_group_by_anchor_idx[i] = {
+            "type": "figure_group",
+            "bbox": group_bbox,
+            "data": [m["data"] for m in group_members],
+            "sub_bboxes": [list(m.get("bbox", group_bbox)) for m in group_members],
+        }
+
+    for idx, it in enumerate(flow_items):
+        if idx in fig_group_by_anchor_idx:
+            grouped_items.append(fig_group_by_anchor_idx[idx])
+        elif idx in consumed_fig_indices:
+            continue
+        else:
+            grouped_items.append(it)
+
+    # Step 2: Multi-column caption X-projection clustering below figure_group items
+    out_items: List[Dict[str, Any]] = []
+    skip_text_indices: Set[int] = set()
+    n_items = len(grouped_items)
+
+    for idx, item in enumerate(grouped_items):
+        if idx in skip_text_indices:
+            continue
+        if item.get("type") != "figure_group":
+            out_items.append(item)
+            continue
+
+        out_items.append(item)
+        g_bbox = item["bbox"]
+        g_x0, _, g_x1, g_y1 = float(g_bbox[0]), float(g_bbox[1]), float(g_bbox[2]), float(g_bbox[3])
+        sub_bboxes: List[List[float]] = item.get("sub_bboxes", [list(g_bbox)])
+
+        # Collect eligible caption text items right below this figure group
+        cand_indices: List[int] = []
+        col_clusters: List[Dict[str, Any]] = []  # [{"x0", "x1", "y1", "indices", "blocks"}]
+        shared_items: List[Tuple[int, Dict[str, Any]]] = []
+        aborted = False
+
+        for k in range(idx + 1, n_items):
+            nxt = grouped_items[k]
+            if nxt.get("type") != "text":
+                break
+            blk = nxt["data"]
+            blk_lines = blk.get("lines", [])
+            if not blk_lines:
+                break
+            blk_bbox = blk.get("bbox", [0.0, 0.0, 0.0, 0.0])
+            bx0, by0, bx1, by1 = float(blk_bbox[0]), float(blk_bbox[1]), float(blk_bbox[2]), float(blk_bbox[3])
+            blk_text = "".join(s.get("text", "") for ln in blk_lines for s in ln.get("spans", [])).strip()
+            if not blk_text:
+                continue
+            if _is_standard_regex_heading_text(blk_text) or _TOC_LINE_RE.search(blk_text) or _REF_BRACKET_LABEL_RE.match(blk_text):
+                break
+            _, blk_size = _compute_dominant_font_and_size([blk], body_font, body_size)
+            if blk_size > body_size + 0.1:
+                break
+            if not _x_intervals_overlap(g_x0 - 15.0, g_x1 + 15.0, bx0, bx1, tol=0.0):
+                break
+
+            # Determine vertical anchor from overlapping subfigure(s) or group bottom
+            overlapping_subs = [
+                sb for sb in sub_bboxes
+                if _x_intervals_overlap(float(sb[0]), float(sb[2]), bx0, bx1, tol=10.0)
+            ]
+            ref_y1 = max(float(sb[3]) for sb in overlapping_subs) if overlapping_subs else g_y1
+            if by0 < ref_y1 - 4.0:
+                continue
+
+            hits = [
+                c_i for c_i, cl in enumerate(col_clusters)
+                if _x_intervals_overlap(cl["x0"], cl["x1"], bx0, bx1, tol=4.0)
+            ]
+            within_prox = (by0 - ref_y1) <= body_size * 2.5 or (by0 - g_y1) <= body_size * 2.5
+
+            if len(hits) >= 2:
+                # Shared overall caption spanning multiple columns below column captions
+                prev_bot = max(cl["y1"] for cl in col_clusters)
+                raw_sh_first = "".join(s.get("text", "") for s in blk_lines[0].get("spans", [])) if blk_lines else ""
+                is_short_shared_cap = (
+                    (len(blk_lines) <= 2 or bool(_FIG_CAPTION_PREFIX_RE.match(blk_text)))
+                    and not re.match(r'^[\u3000\u2003]', raw_sh_first)
+                    and not _PARA_STRONG_START_PREFIX_RE.match(blk_text)
+                    and not _PARA_SPLIT_LINE_RE.match(blk_text)
+                )
+                if is_short_shared_cap and (by0 - prev_bot) <= body_size * 2.5 and not shared_items:
+                    shared_items.append((k, blk))
+                    cand_indices.append(k)
+                else:
+                    break
+                continue
+
+            if len(hits) == 1:
+                cl = col_clusters[hits[0]]
+                if shared_items:
+                    break
+                if (by0 - cl["y1"]) > body_size * 1.6 and not within_prox:
+                    break
+                cl["x0"] = min(cl["x0"], bx0)
+                cl["x1"] = max(cl["x1"], bx1)
+                cl["y1"] = max(cl["y1"], by1)
+                cl["indices"].append(k)
+                cl["blocks"].append(blk)
+                cand_indices.append(k)
+            else:
+                if shared_items or not within_prox:
+                    break
+                col_clusters.append({
+                    "x0": bx0,
+                    "x1": bx1,
+                    "y1": by1,
+                    "indices": [k],
+                    "blocks": [blk],
+                })
+                cand_indices.append(k)
+
+        # Only activate X-projection clustering when >= 2 columns exist (or shared spans multiple columns)
+        if len(col_clusters) < 2 or aborted:
+            continue
+
+        # Validate each column cluster: <= 4 lines OR matches figure/sub-figure prefix
+        valid_clusters = True
+        for cl in col_clusters:
+            total_lines = sum(len(b.get("lines", [])) for b in cl["blocks"])
+            first_ln = "".join(s.get("text", "") for s in cl["blocks"][0]["lines"][0].get("spans", [])).strip()
+            if total_lines > 4 and not _FIG_CAPTION_PREFIX_RE.match(first_ln):
+                valid_clusters = False
+                break
+        if not valid_clusters:
+            continue
+
+        for ci in cand_indices:
+            skip_text_indices.add(ci)
+
+        # Emit column clusters left-to-right, merging multi-block lines per column cleanly
+        col_clusters.sort(key=lambda cl: cl["x0"])
+        for cl in col_clusters:
+            merged_lines = []
+            for b in sorted(cl["blocks"], key=lambda blk: float(blk.get("bbox", [0.0, 0.0])[1])):
+                merged_lines.extend(b.get("lines", []))
+            merged_bbox = _union_bboxes([b.get("bbox") for b in cl["blocks"]]) or cl["blocks"][0].get("bbox", [0.0, 0.0, 0.0, 0.0])
+            out_items.append({
+                "type": "text",
+                "bbox": merged_bbox,
+                "data": {
+                    "type": 0,
+                    "bbox": merged_bbox,
+                    "lines": merged_lines,
+                    "_caption_cluster_flush": True,
+                },
+            })
+        for _, sh_blk in shared_items:
+            sh_copy = dict(sh_blk)
+            sh_copy["_caption_cluster_flush"] = True
+            out_items.append({
+                "type": "text",
+                "bbox": sh_blk.get("bbox", [0.0, 0.0, 0.0, 0.0]),
+                "data": sh_copy,
+            })
+
+    return out_items
+
+
 def _build_interleaved_flow_items(
     body_blocks: List[Dict[str, Any]],
     figure_blocks: List[Dict[str, Any]],
@@ -1548,7 +2028,16 @@ def _splice_paragraph_lines(lines_list: List[str], audit_data: Dict[str, Any]) -
     for line_txt in lines_list:
         if not para_text:
             para_text = line_txt
-        elif _CJK_END_RE.search(para_text) and _CJK_START_RE.search(line_txt):
+        elif para_text.endswith("-"):
+            para_text += line_txt
+            audit_data["paragraphs_reflowed"] += 1
+        elif (
+            para_text.endswith(("</sup>", "</sub>"))
+            and line_txt.startswith(("/", "%", "°"))
+        ):
+            para_text += line_txt
+            audit_data["paragraphs_reflowed"] += 1
+        elif _CJK_END_RE.search(para_text) or _CJK_START_RE.search(line_txt):
             para_text += line_txt
             audit_data["paragraphs_reflowed"] += 1
         else:
@@ -1557,8 +2046,23 @@ def _splice_paragraph_lines(lines_list: List[str], audit_data: Dict[str, Any]) -
 
 
 def _format_styled_paragraph_md(
-    para_text: str, custom_style: Optional[str], is_kaiti: bool, style_mapping: Dict[str, str]
+    para_text: str,
+    custom_style: Optional[str],
+    is_kaiti: bool,
+    style_mapping: Dict[str, str],
+    preserve_inline_formatting: bool = False,
+    template_style_names: Optional[Set[str]] = None,
 ) -> Tuple[str, str]:
+    stripped = para_text.strip()
+    if (
+        preserve_inline_formatting
+        and _REF_BRACKET_LABEL_RE.match(stripped)
+        and not is_kaiti
+        and (not custom_style or custom_style == style_mapping.get("body"))
+    ):
+        if template_style_names and "標粗" in template_style_names:
+            return "標粗", f'::: {{custom-style="標粗"}}\n{stripped}\n:::'
+        return "", f"**{stripped}**"
     if custom_style:
         return custom_style, f'::: {{custom-style="{custom_style}"}}\n{para_text}\n:::'
     if is_kaiti:
@@ -1580,12 +2084,16 @@ def _emit_trailing_heading_if_present(
     page_paragraphs: List[str],
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
+    has_part_level: bool = False,
 ) -> None:
     if not trailing_h_text:
         return
-    h_lvl = 3 if _H3_DECIMAL_RE.match(trailing_h_text) else 2
+    if _H3_DECIMAL_RE.match(trailing_h_text):
+        h_lvl = 4 if has_part_level else 3
+    else:
+        h_lvl = 3 if has_part_level else 2
     h_style = style_mapping.get(f"h{h_lvl}")
-    h_md = f"{'#' * h_lvl} {trailing_h_text} {{custom-style=\"{h_style}\"}}" if h_style else f"{'#' * h_lvl} {trailing_h_text}"
+    h_md = f"{'#' * h_lvl} {trailing_h_text}"
     page_paragraphs.append(h_md)
     audit_data["headings_detected"].append({"page": page_num, "level": f"H{h_lvl}", "text": trailing_h_text})
     layout_records.append({
@@ -1610,6 +2118,9 @@ def _flush_accumulated_paragraph(
     page_paragraphs: List[str],
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
+    preserve_inline_formatting: bool = False,
+    template_style_names: Optional[Set[str]] = None,
+    has_part_level: bool = False,
 ) -> None:
     if not state["lines"]:
         return
@@ -1619,9 +2130,15 @@ def _flush_accumulated_paragraph(
     if m_trail:
         para_text = m_trail.group(1).strip()
         trailing_h_text = m_trail.group(2).strip()
+    para_text = _normalize_hanzi_spaces(para_text)
 
     custom_style_val, para_md = _format_styled_paragraph_md(
-        para_text, state["custom_style"], state["is_kaiti"], style_mapping
+        para_text,
+        state["custom_style"],
+        state["is_kaiti"],
+        style_mapping,
+        preserve_inline_formatting=preserve_inline_formatting,
+        template_style_names=template_style_names,
     )
     page_paragraphs.append(para_md)
 
@@ -1650,6 +2167,7 @@ def _flush_accumulated_paragraph(
     _emit_trailing_heading_if_present(
         trailing_h_text, page_num, para_bbox, dominant_font, avg_size,
         style_mapping, page_paragraphs, layout_records, audit_data,
+        has_part_level=has_part_level,
     )
     state["last_flushed_para_text"] = trailing_h_text if trailing_h_text else para_text
     state["lines"] = []
@@ -1658,6 +2176,7 @@ def _flush_accumulated_paragraph(
     state["custom_style"] = None
     state["first_line_bbox"] = None
     state["first_raw_line"] = ""
+    state["prev_caption_cluster_flush"] = False
 
 
 def _detect_font_mapped_heading_level(
@@ -1667,7 +2186,7 @@ def _detect_font_mapped_heading_level(
         return 0
     if block_font_role:
         role_upper = block_font_role.upper()
-        if role_upper in ("H1", "H2", "H3"):
+        if role_upper in ("H1", "H2", "H3", "H4"):
             return int(role_upper[1])
         return 0
     if block_docx_style:
@@ -1677,24 +2196,35 @@ def _detect_font_mapped_heading_level(
             return 2
         if _STYLE_HEADING3_RE.search(block_docx_style):
             return 3
+        if _STYLE_HEADING4_RE.search(block_docx_style):
+            return 4
     return 0
 
 
-def _detect_regex_heading_level(bb_text: str, clean_for_heading: str, has_sentence_punct: bool) -> int:
+def _detect_regex_heading_level(
+    bb_text: str,
+    clean_for_heading: str,
+    has_sentence_punct: bool,
+    has_part_level: bool = False,
+) -> int:
+    if re.search(r'[。！？；，]$', bb_text):
+        return 0
     if _H1_PART_RE.match(bb_text) or _H1_SPECIAL_RE.match(bb_text):
         return 1
-    if _H1_CHAPTER_RE.match(bb_text) or _H2_SECTION_RE.match(bb_text):
-        return 2
+    if _H1_CHAPTER_RE.match(bb_text):
+        return 2 if has_part_level else 1
+    if _H2_SECTION_RE.match(bb_text):
+        return 3 if has_part_level else 2
     if has_sentence_punct:
         return 0
     if _H3_DECIMAL_RE.match(bb_text):
-        return 3
+        return 4 if has_part_level else 3
     if _H2_DECIMAL_RE.match(bb_text) or _H2_INT_SPACE_RE.match(bb_text):
-        return 2
+        return 3 if has_part_level else 2
     if _H2_NUM_RE.match(bb_text):
-        return 3
+        return 4 if has_part_level else 3
     if _H3_SUB_RE1.match(bb_text) and 2 <= len(clean_for_heading) <= 30:
-        return 3
+        return 5 if has_part_level else 4
     return 0
 
 
@@ -1710,7 +2240,7 @@ def _detect_geometric_heading_level(
     base_x0: float,
     page_w: float,
 ) -> int:
-    if _CHART_TABLE_END_RE.search(bb_text) or _CIRCLED_START_RE.search(bb_text):
+    if _CHART_TABLE_END_RE.search(bb_text) or _CIRCLED_START_RE.search(bb_text) or re.match(r'^(?:[¡•●◆■※★\-]|·(?!·))', bb_text):
         return 0
     span_fonts = [(s.get("font") or "").split("+", 1)[-1].lower() for l in lines for s in l.get("spans", [])]
     is_heiti_or_bold = any(
@@ -1751,8 +2281,12 @@ def _resolve_block_heading_level(
     has_font_mapping: bool,
     is_ignored_font: bool,
     ai_heading_by_block: Dict[int, Dict[str, Any]],
+    has_part_level: bool = False,
+    preserve_inline_formatting: bool = False,
 ) -> Tuple[int, bool, Optional[Dict[str, Any]], bool]:
     is_toc_line = bool(_TOC_LINE_RE.search(bb_text))
+    if preserve_inline_formatting and _REF_BRACKET_LABEL_RE.match(bb_text.strip()):
+        return 0, False, None, is_toc_line
     clean_for_heading = _CLEAN_FOR_HEADING_RE.sub('', bb_text)
     clean_content = _HEADING_PREFIX_CLEAN_RE.sub('', clean_for_heading)
     has_sentence_punct = bool(_SENTENCE_PUNCT_RE.search(clean_content))
@@ -1763,13 +2297,15 @@ def _resolve_block_heading_level(
         is_cand = (
             len(lines) <= 2 and 2 <= len(clean_for_heading) <= 35 and not has_sentence_punct
             and not _LIST_NUM_PREFIX_RE.match(bb_text)
-            and not re.match(r'^(?:[¡•●◆■※★\-]|（?[一二三四五六七八九十\d]+）?[、.·\s]+[是為有在]|[圖表]\s*\d+[-_.]\d+[\s　]+[是為有在])', bb_text)
+            and not re.match(r'^(?:(?:[¡•●◆■※★\-]|·(?!·))|（?[一二三四五六七八九十\d]+）?[、.·\s]+[是為有在]|[圖表]\s*\d+[-_.]\d+[\s　]+[是為有在])', bb_text)
             and not re.match(r'^[圖图表]\s*\d+[\s\u3000]', bb_text)
         )
         if is_cand and toc_index:
             heading_level = _match_toc_heading(clean_for_heading, page_num, toc_index, toc_page_offset) or _match_toc_heading(bb_text, page_num, toc_index, toc_page_offset)
         if not heading_level:
-            heading_level = _detect_regex_heading_level(bb_text, clean_for_heading, has_sentence_punct)
+            heading_level = _detect_regex_heading_level(
+                bb_text, clean_for_heading, has_sentence_punct, has_part_level=has_part_level
+            )
         if not heading_level and is_cand:
             heading_level = _detect_geometric_heading_level(
                 lines, bb_text, clean_content, bbox, avg_size, body_size, body_font, is_centered, base_x0, page_w
@@ -1779,7 +2315,7 @@ def _resolve_block_heading_level(
     ai_heading_applied = False
     if not heading_level and not has_font_mapping and not is_ignored_font and not is_toc_line and ai_review and ai_review.get("role") == "heading":
         heading_level = ai_review.get("level") or 0
-        ai_heading_applied = heading_level in (1, 2, 3)
+        ai_heading_applied = heading_level in (1, 2, 3, 4)
 
     return heading_level, ai_heading_applied, ai_review, is_toc_line
 
@@ -1947,14 +2483,17 @@ def _should_flush_before_block(
     first_line_x0: Optional[float] = None,
     raw_first_line: Optional[str] = None,
     first_line_y0: Optional[float] = None,
+    is_caption_cluster: bool = False,
 ) -> bool:
     if not state["lines"]:
         return False
+    if is_caption_cluster or state.get("prev_caption_cluster_flush"):
+        return True
     if is_block_kaiti != state["is_kaiti"] or block_custom_style != state["custom_style"]:
         return True
     prev_clean = state["lines"][-1].strip()
     curr_clean = bb_text.strip()
-    if curr_clean and _PARA_START_PREFIX_RE.match(curr_clean):
+    if curr_clean and (_PARA_STRONG_START_PREFIX_RE.match(curr_clean) or _REF_BRACKET_LABEL_RE.match(curr_clean)):
         return True
 
     effective_x0 = first_line_x0 if first_line_x0 is not None else bbox[0]
@@ -1967,7 +2506,29 @@ def _should_flush_before_block(
     prev_ref_x1 = state["last_line_x1"] if state["last_line_x1"] > 0 else state["last_x1"]
     prev_short = bool(prev_ref_x1 > 0 and prev_ref_x1 < max_x1 - max(avg_size * 2.0, 20.0))
 
-    is_unclosed = _has_unclosed_delimiters(prev_clean)
+    accum_text = "".join(state["lines"])
+    is_unclosed = len(state["lines"]) <= 6 and _has_unclosed_delimiters(accum_text)
+    prev_no_mark = _TRAILING_MARK_RE.sub('', prev_clean)
+    first_para_line = state["lines"][0].strip()
+    is_hanging_bib = bool(
+        first_para_line
+        and re.match(r'^[\[［【]\s*\d+\s*[\]］】]', first_para_line)
+        and not _TERMINAL_PUNCT_RE.search(prev_no_mark)
+        and (not prev_no_mark.endswith(".") or bool(_CROSS_PAGE_ABBREV_DOT_RE.search(prev_no_mark)))
+    )
+    is_hyphen_wrap = bool(re.search(r'[A-Za-z0-9]-$', prev_clean))
+
+    if curr_clean and _PARA_WEAK_START_PREFIX_RE.match(curr_clean):
+        if not (is_unclosed or is_hanging_bib or is_hyphen_wrap):
+            return True
+    elif curr_clean and _PARA_SPLIT_LINE_RE.match(curr_clean):
+        prev_has_term = bool(_TERMINAL_PUNCT_RE.search(prev_no_mark))
+        prev_is_short_item = bool(_PARA_SPLIT_LINE_RE.match(prev_clean) and len(prev_clean) <= 25)
+        if not (is_unclosed or is_hanging_bib or is_hyphen_wrap) and (
+            prev_has_term or prev_short or vertical_gap > avg_size * 0.9 or prev_is_short_item
+        ):
+            return True
+
     prev_clean_content = _HEADING_PREFIX_CLEAN_RE.sub('', _CLEAN_FOR_HEADING_RE.sub('', prev_clean))
     prev_is_heading_like = bool(
         not is_unclosed and len(state["lines"]) == 1 and 2 <= len(prev_clean_content) <= 35
@@ -1981,7 +2542,7 @@ def _should_flush_before_block(
         should_flush = False
     else:
         should_flush = _evaluate_punctuation_and_indent_break(
-            prev_clean, curr_clean, state["lines"][0].strip(),
+            prev_clean, curr_clean, first_para_line,
             is_indented, curr_has_space_indent, indent_jump, prev_short, vertical_gap, avg_size,
         )
 
@@ -2032,13 +2593,19 @@ def _handle_non_text_flow_item(
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
     page: Any = None,
+    preserve_inline_formatting: bool = False,
+    template_style_names: Optional[Set[str]] = None,
+    has_part_level: bool = False,
 ) -> bool:
     itype = item["type"]
     if itype == "text":
         return False
 
     _flush_accumulated_paragraph(
-        state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data
+        state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data,
+        preserve_inline_formatting=preserve_inline_formatting,
+        template_style_names=template_style_names,
+        has_part_level=has_part_level,
     )
     item_bbox = item["bbox"]
     _update_state_coords(state, item_bbox, 0.0, reset_heading=True)
@@ -2049,6 +2616,26 @@ def _handle_non_text_flow_item(
         fig_raw_md = f"![__IMG_PLACEHOLDER_{page_num}_{block_idx}__]()"
         page_paragraphs.append(fig_raw_md)
         layout_records.append({"type": "figure", "page_num": page_num, "block_idx": block_idx, "raw_md": fig_raw_md, "bbox": item_bbox, "font_name": "figure", "font_size": 10.5})
+        return True
+    if itype == "figure_group":
+        sub_items = item["data"]
+        sub_bboxes = item.get("sub_bboxes") or [item_bbox] * len(sub_items)
+        placeholders: List[str] = []
+        for (block_idx, _), sub_bbox in zip(sub_items, sub_bboxes):
+            all_image_blocks.append({"page_num": page_num, "block_idx": block_idx, "bbox": sub_bbox, "page_w": page_w, "page_h": page_h})
+            fig_raw_md = f"![__IMG_PLACEHOLDER_{page_num}_{block_idx}__]()"
+            placeholders.append(fig_raw_md)
+            layout_records.append({
+                "type": "figure",
+                "page_num": page_num,
+                "block_idx": block_idx,
+                "raw_md": fig_raw_md,
+                "bbox": sub_bbox,
+                "font_name": "figure",
+                "font_size": 10.5,
+            })
+        if placeholders:
+            page_paragraphs.append(" ".join(placeholders))
         return True
     if itype == "table":
         tbl_md, note_paragraphs = _table_to_markdown_and_notes(
@@ -2097,9 +2684,15 @@ def _emit_heading_block(
     page_paragraphs: List[str],
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
+    preserve_inline_formatting: bool = False,
+    template_style_names: Optional[Set[str]] = None,
+    has_part_level: bool = False,
 ) -> None:
     _flush_accumulated_paragraph(
-        state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data
+        state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data,
+        preserve_inline_formatting=preserve_inline_formatting,
+        template_style_names=template_style_names,
+        has_part_level=has_part_level,
     )
     prev_heading = state["last_heading_text"]
     _update_state_coords(state, bbox, cur_last_line_x1, reset_heading=False)
@@ -2115,7 +2708,7 @@ def _emit_heading_block(
         "reason": ai_review.get("reason", "") if (ai_heading_applied and ai_review) else "",
     })
     custom_style = block_docx_style or style_mapping.get(f"h{heading_level}")
-    formatted_heading = f"{'#' * heading_level} {bb_text} {{custom-style=\"{custom_style}\"}}" if custom_style else f"{'#' * heading_level} {bb_text}"
+    formatted_heading = f"{'#' * heading_level} {bb_text}"
     page_paragraphs.append(formatted_heading)
     h_font, h_size = _compute_dominant_font_and_size([bb], body_font, body_size)
     layout_records.append({
@@ -2131,6 +2724,204 @@ def _emit_heading_block(
     })
 
 
+def _is_inline_category_ignored(
+    inline_style_mapping: Optional[Dict[str, Any]],
+    category: str,
+) -> bool:
+    if not isinstance(inline_style_mapping, dict):
+        return False
+    val = inline_style_mapping.get(category)
+    if isinstance(val, str):
+        return val.strip().lower() in ("ignore", "忽略", "none")
+    if isinstance(val, dict):
+        for k in ("mode", "action", "style_id", "style"):
+            sub_v = val.get(k)
+            if isinstance(sub_v, str) and sub_v.strip().lower() in ("ignore", "忽略"):
+                return True
+    return False
+
+
+def _classify_line_spans_inline_kinds(
+    spans: List[Dict[str, Any]],
+    body_size: float,
+    inline_style_mapping: Optional[Dict[str, Any]],
+    is_block_kaiti: bool,
+) -> List[str]:
+    kinds = ["plain"] * len(spans)
+    sup_ignored = _is_inline_category_ignored(inline_style_mapping, "inline_superscript")
+    sub_ignored = _is_inline_category_ignored(inline_style_mapping, "inline_subscript")
+    italic_ignored = _is_inline_category_ignored(inline_style_mapping, "inline_italic")
+
+    non_ws = [sp for sp in spans if sp.get("text", "").strip()]
+    if not non_ws:
+        return kinds
+
+    ref_size = max(float(sp.get("size") or body_size or 10.5) for sp in non_ws)
+    norm_spans = [
+        sp for sp in non_ws
+        if float(sp.get("size") or ref_size) >= ref_size * 0.86 and not (int(sp.get("flags") or 0) & 1)
+    ]
+    if not norm_spans:
+        norm_spans = [sp for sp in non_ws if float(sp.get("size") or ref_size) >= ref_size * 0.86]
+
+    ref_y0s = sorted(float(sp["bbox"][1]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    ref_y1s = sorted(float(sp["bbox"][3]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    has_box_ref = bool(ref_y0s and ref_y1s and len(non_ws) >= 2)
+    ref_y0 = ref_y0s[len(ref_y0s) // 2] if ref_y0s else 0.0
+    ref_y1 = ref_y1s[len(ref_y1s) // 2] if ref_y1s else 0.0
+    ref_mid_y = (ref_y0 + ref_y1) * 0.5
+    ref_h = max(4.0, ref_y1 - ref_y0)
+
+    ref_origs = sorted(
+        float(sp["origin"][1]) for sp in norm_spans
+        if sp.get("origin") and len(sp["origin"]) >= 2
+    )
+    ref_orig_y = ref_origs[len(ref_origs) // 2] if ref_origs else None
+
+    for idx, sp in enumerate(spans):
+        sp_txt = sp.get("text", "")
+        if not sp_txt or not sp_txt.strip():
+            continue
+        sp_size = float(sp.get("size") or ref_size)
+        sp_flags = int(sp.get("flags") or 0)
+        sp_font = str(sp.get("font") or "").split("+", 1)[-1]
+        is_cjk_punct_only = bool(re.match(r'^[\s，。、；：！？“”‘’（）《》【】]+$', sp_txt))
+
+        if (
+            has_box_ref
+            and not is_cjk_punct_only
+            and not _CIRCLED_FN_ONLY_RE.match(sp_txt)
+        ):
+            is_smaller = sp_size <= ref_size * 0.84
+            is_sup_flag = bool((sp_flags & 1) and sp_size <= ref_size * 0.92)
+            bbox = sp.get("bbox")
+            if bbox and len(bbox) >= 4:
+                sy0, sy1 = float(bbox[1]), float(bbox[3])
+                s_mid_y = (sy0 + sy1) * 0.5
+                orig = sp.get("origin")
+                orig_dy = (float(orig[1]) - ref_orig_y) if (ref_orig_y is not None and orig and len(orig) >= 2) else None
+                is_raised = (
+                    (orig_dy is not None and orig_dy <= -max(1.2, ref_size * 0.14))
+                    or (s_mid_y <= ref_mid_y - max(1.0, ref_h * 0.12) and sy1 <= ref_y1 - max(0.8, ref_h * 0.10))
+                )
+                is_lowered = (
+                    (orig_dy is not None and orig_dy >= max(1.0, ref_size * 0.12))
+                    or (s_mid_y >= ref_mid_y + max(1.0, ref_h * 0.10) and sy0 >= ref_y0 + max(0.8, ref_h * 0.10))
+                )
+                if (is_smaller and is_raised) or (is_sup_flag and s_mid_y <= ref_mid_y + 0.5):
+                    kinds[idx] = "plain" if sup_ignored else "sup"
+                    continue
+                if is_smaller and is_lowered:
+                    kinds[idx] = "plain" if sub_ignored else "sub"
+                    continue
+            elif is_sup_flag:
+                kinds[idx] = "plain" if sup_ignored else "sup"
+                continue
+
+        if (
+            not italic_ignored
+            and not is_block_kaiti
+            and not _CJK_KAITI_FONT_RE.search(sp_font)
+            and (_ITALIC_FONT_NAME_RE.search(sp_font) or (sp_flags & 2))
+            and re.search(r'[A-Za-z]', sp_txt)
+            and not re.search(r'[\u4e00-\u9fff]', sp_txt)
+        ):
+            kinds[idx] = "italic"
+
+    return kinds
+
+
+def _format_line_with_inline_markup(
+    line: Dict[str, Any],
+    body_size: float,
+    page_footnotes: List[Dict[str, Any]],
+    page_num: int,
+    preceding_ctx: str,
+    inline_style_mapping: Optional[Dict[str, Any]],
+    is_block_kaiti: bool,
+) -> str:
+    spans = [sp for sp in line.get("spans", []) if sp.get("text", "")]
+    if not spans:
+        return ""
+    raw_line = "".join(sp.get("text", "") for sp in spans)
+    if not raw_line.strip():
+        return ""
+
+    # Run footnote marker substitution FIRST so footnote digits/markers become [^pN_M] plain tokens
+    fn_line = _replace_fn_markers_in_text(raw_line, page_footnotes, page_num, preceding_context=preceding_ctx)
+    span_kinds = _classify_line_spans_inline_kinds(spans, body_size, inline_style_mapping, is_block_kaiti)
+
+    segments: List[Tuple[int, int, str]] = []
+    pos = 0
+    for sp, kind in zip(spans, span_kinds):
+        txt = sp.get("text", "")
+        end_pos = pos + len(txt)
+        segments.append((pos, end_pos, kind))
+        pos = end_pos
+
+    if fn_line == raw_line:
+        mapped_chunks: List[List[str]] = [[raw_line[s:e], k] for s, e, k in segments if s < e]
+    else:
+        mapped_chunks = []
+        matcher = difflib.SequenceMatcher(None, raw_line, fn_line, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                for s, e, k in segments:
+                    ov0 = max(s, i1)
+                    ov1 = min(e, i2)
+                    if ov0 < ov1:
+                        mapped_chunks.append([raw_line[ov0:ov1], k])
+            else:
+                rep = fn_line[j1:j2]
+                if rep:
+                    mapped_chunks.append([rep, "plain"])
+
+    # Bridge single whitespace between consecutive italic spans (e.g. "*in vivo*")
+    for idx in range(1, len(mapped_chunks) - 1):
+        txt_c, kind_c = mapped_chunks[idx]
+        if (
+            kind_c == "plain"
+            and txt_c
+            and not txt_c.strip()
+            and mapped_chunks[idx - 1][1] == "italic"
+            and mapped_chunks[idx + 1][1] == "italic"
+        ):
+            mapped_chunks[idx][1] = "italic"
+
+    merged_chunks: List[List[str]] = []
+    for txt_c, kind_c in mapped_chunks:
+        if not txt_c:
+            continue
+        if merged_chunks and merged_chunks[-1][1] == kind_c:
+            merged_chunks[-1][0] += txt_c
+        else:
+            merged_chunks.append([txt_c, kind_c])
+
+    out_parts: List[str] = []
+    for txt_c, kind_c in merged_chunks:
+        if kind_c == "plain":
+            out_parts.append(txt_c)
+            continue
+        m_ws = re.match(r'^(\s*)(.*?)(\s*)$', txt_c, re.DOTALL)
+        lead, core, trail = (m_ws.group(1), m_ws.group(2), m_ws.group(3)) if m_ws else ("", txt_c, "")
+        if not core:
+            out_parts.append(txt_c)
+            continue
+        if kind_c == "sup":
+            out_parts.append(txt_c if _CIRCLED_FN_ONLY_RE.match(core) else f"{lead}<sup>{core}</sup>{trail}")
+        elif kind_c == "sub":
+            out_parts.append(txt_c if _CIRCLED_FN_ONLY_RE.match(core) else f"{lead}<sub>{core}</sub>{trail}")
+        elif kind_c == "italic":
+            if "*" in core or not re.search(r'[A-Za-z]', core):
+                out_parts.append(txt_c)
+            else:
+                out_parts.append(f"{lead}*{core}*{trail}")
+        else:
+            out_parts.append(txt_c)
+
+    return "".join(out_parts).strip()
+
+
 def _append_block_lines_to_state(
     bb: Dict[str, Any],
     lines: List[Dict[str, Any]],
@@ -2139,6 +2930,9 @@ def _append_block_lines_to_state(
     block_custom_style: Optional[str],
     page_footnotes: List[Dict[str, Any]],
     page_num: int,
+    body_size: float = 10.5,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
 ) -> None:
     if not state["lines"]:
         state["is_kaiti"] = is_block_kaiti
@@ -2146,11 +2940,19 @@ def _append_block_lines_to_state(
 
     block_has_valid_line = False
     for line in lines:
-        line_str = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
-        if not line_str:
-            continue
         preceding_ctx = state["lines"][-1] if state["lines"] else state["last_flushed_para_text"]
-        state["lines"].append(_replace_fn_markers_in_text(line_str, page_footnotes, page_num, preceding_context=preceding_ctx))
+        if preserve_inline_formatting:
+            formatted_line = _format_line_with_inline_markup(
+                line, body_size, page_footnotes, page_num, preceding_ctx, inline_style_mapping, is_block_kaiti
+            )
+            if not formatted_line:
+                continue
+            state["lines"].append(formatted_line)
+        else:
+            line_str = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
+            if not line_str:
+                continue
+            state["lines"].append(_replace_fn_markers_in_text(line_str, page_footnotes, page_num, preceding_context=preceding_ctx))
         block_has_valid_line = True
     if block_has_valid_line:
         state["contributing_blocks"].append(bb)
@@ -2177,6 +2979,10 @@ def _process_text_flow_item(
     page_paragraphs: List[str],
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
+    has_part_level: bool = False,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    template_style_names: Optional[Set[str]] = None,
 ) -> None:
     bb = item["data"]
     lines = bb.get("lines", [])
@@ -2203,11 +3009,16 @@ def _process_text_flow_item(
     heading_level, ai_heading_applied, ai_review, _ = _resolve_block_heading_level(
         bb, lines, bb_text, bbox, avg_size, page_num, page_w, base_x0, body_size, body_font,
         toc_index, toc_page_offset, block_font_role, block_docx_style, has_font_mapping, is_ignored_font, ai_heading_by_block,
+        has_part_level=has_part_level,
+        preserve_inline_formatting=preserve_inline_formatting,
     )
     if heading_level > 0:
         _emit_heading_block(
             bb, bb_text, bbox, cur_last_line_x1, heading_level, ai_heading_applied, ai_review,
             block_docx_style, state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data,
+            preserve_inline_formatting=preserve_inline_formatting,
+            template_style_names=template_style_names,
+            has_part_level=has_part_level,
         )
         return
 
@@ -2217,7 +3028,12 @@ def _process_text_flow_item(
         or (block_docx_style and _STYLE_CAPTION_RE.search(block_docx_style))
     )
     if is_block_caption:
-        _flush_accumulated_paragraph(state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data)
+        _flush_accumulated_paragraph(
+            state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data,
+            preserve_inline_formatting=preserve_inline_formatting,
+            template_style_names=template_style_names,
+            has_part_level=has_part_level,
+        )
         _emit_caption_block(bb, lines, bb_text, bbox, page_num, body_font, body_size, block_docx_style, style_mapping, font_role_map, page_paragraphs, layout_records)
         _update_state_coords(state, bbox, cur_last_line_x1, reset_heading=False)
         return
@@ -2230,19 +3046,32 @@ def _process_text_flow_item(
     ai_boundary_override = ai_boundary_by_item.get(ai_boundary_key) if isinstance(ai_boundary_key, str) else None
     block_core_y0 = _block_first_line_core_y0(bb)
     block_core_y1 = _block_last_line_core_y1(bb)
+    is_cap_cluster = bool(bb.get("_caption_cluster_flush"))
     if _should_flush_before_block(
         state, bb_text, bbox, avg_size, base_x0, max_x1, is_block_kaiti, block_custom_style,
         ai_boundary_override, page_num, audit_data,
         first_line_x0=first_line_bbox[0], raw_first_line=raw_first_line,
         first_line_y0=block_core_y0,
+        is_caption_cluster=is_cap_cluster,
     ):
-        _flush_accumulated_paragraph(state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data)
+        _flush_accumulated_paragraph(
+            state, page_num, body_font, body_size, style_mapping, page_paragraphs, layout_records, audit_data,
+            preserve_inline_formatting=preserve_inline_formatting,
+            template_style_names=template_style_names,
+            has_part_level=has_part_level,
+        )
 
     if not state["lines"]:
         state["first_line_bbox"] = first_line_bbox
         state["first_raw_line"] = raw_first_line
 
-    _append_block_lines_to_state(bb, lines, state, is_block_kaiti, block_custom_style, page_footnotes, page_num)
+    _append_block_lines_to_state(
+        bb, lines, state, is_block_kaiti, block_custom_style, page_footnotes, page_num,
+        body_size=body_size,
+        preserve_inline_formatting=preserve_inline_formatting,
+        inline_style_mapping=inline_style_mapping,
+    )
+    state["prev_caption_cluster_flush"] = is_cap_cluster
     _update_state_coords(state, bbox, cur_last_line_x1, reset_heading=False, last_line_y1=block_core_y1)
 
 
@@ -2365,15 +3194,27 @@ def _should_merge_cross_page_paragraphs(
     if _TOC_LINE_RE.search(prev_text) or _TOC_LINE_RE.search(curr_text):
         return False
 
-    prev_check = re.sub(r'(?:\[\^p\d+_\d+\])+\s*$', '', prev_text).rstrip()
-    is_unclosed = _has_unclosed_delimiters(prev_check)
-    if _is_cross_page_terminal(prev_check) and not is_unclosed:
-        return False
-
     prev_meta = para_metas_by_id.get(id(prev_rec), {})
     curr_meta = para_metas_by_id.get(id(curr_rec), {})
 
     prev_line_count = int(prev_meta.get("line_count", 1))
+    prev_check = re.sub(r'(?:\[\^p\d+_\d+\])+\s*$', '', prev_text).rstrip()
+    if _REF_BRACKET_LABEL_RE.match(prev_check) or _REF_BRACKET_LABEL_RE.match(curr_text):
+        return False
+    is_unclosed = (prev_line_count <= 6) and _has_unclosed_delimiters(prev_check)
+    prev_no_mark = _TRAILING_MARK_RE.sub('', prev_check)
+    prev_first_line = prev_text.splitlines()[0].strip() if prev_text else ""
+    is_hanging_bib = bool(
+        prev_first_line
+        and re.match(r'^[\[［【]\s*\d+\s*[\]］】]', prev_first_line)
+        and not _TERMINAL_PUNCT_RE.search(prev_no_mark)
+        and (not prev_no_mark.endswith(".") or bool(_CROSS_PAGE_ABBREV_DOT_RE.search(prev_no_mark)))
+    )
+    is_hyphen_wrap = bool(re.search(r'[A-Za-z0-9]-$', prev_check))
+
+    if _is_cross_page_terminal(prev_check) and not is_unclosed:
+        return False
+
     prev_clean_content = _HEADING_PREFIX_CLEAN_RE.sub('', _CLEAN_FOR_HEADING_RE.sub('', prev_check))
     prev_last_x1 = float(prev_meta.get("last_line_x1", 0.0))
     prev_max_x1 = float(prev_meta.get("max_x1", prev_snap.get("max_x1", 0.0)))
@@ -2393,7 +3234,11 @@ def _should_merge_cross_page_paragraphs(
     ):
         return False
 
-    if _PARA_START_PREFIX_RE.match(curr_text):
+    if _PARA_STRONG_START_PREFIX_RE.match(curr_text):
+        return False
+    if _PARA_WEAK_START_PREFIX_RE.match(curr_text) and not (is_unclosed or is_hanging_bib or is_hyphen_wrap):
+        return False
+    if re.match(rf'^(?:[ⅠⅡⅢⅣⅤ]+(?:级|級)[：:]|{_CLINICAL_FIELD_LABEL_RE})', curr_text):
         return False
 
     curr_raw_first_line = str(curr_meta.get("first_raw_line", ""))
@@ -2455,11 +3300,16 @@ def _merge_cross_page_layout_paragraphs(
         curr_inner, _, curr_trailing = _unwrap_styled_div(curr_snap["paragraphs"][0])
         curr_raw = f"{curr_inner}{curr_trailing}" if curr_trailing else (curr_inner or str(curr_rec.get("raw_text", "")).strip())
 
-        if _CJK_END_RE.search(prev_raw) and _CJK_START_RE.search(curr_raw):
-            merged_text = prev_raw + curr_raw
+        if (
+            prev_raw.endswith("-")
+            or (prev_raw.endswith(("</sup>", "</sub>")) and curr_raw.startswith(("/", "%", "°")))
+            or _CJK_END_RE.search(prev_raw)
+            or _CJK_START_RE.search(curr_raw)
+        ):
+            merged_text = _normalize_hanzi_spaces(prev_raw + curr_raw)
             audit_data["paragraphs_reflowed"] += 1
         else:
-            merged_text = prev_raw + " " + curr_raw
+            merged_text = _normalize_hanzi_spaces(prev_raw + " " + curr_raw)
 
         effective_style = style_name or str(prev_rec.get("custom_style", ""))
         merged_md = (
@@ -2672,7 +3522,11 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
         if not paras_before_valid:
             continue
 
-        has_xu_biao = bool(xu_biao_rec_indices or xu_biao_md_indices)
+        has_xu_biao = bool(
+            xu_biao_rec_indices
+            or xu_biao_md_indices
+            or is_continuation_table_marker(str(curr_rec.get("caption_text", "")))
+        )
         merged_md = merge_gfm_tables_if_compatible(
             prev_raw_md,
             curr_raw_md,
@@ -2723,7 +3577,7 @@ def _process_single_pdf_page_layout(
     body_font: str,
     toc_index: Dict[str, Any],
     toc_page_offset: List[Any],
-    style_mapping: Dict[str, str],
+    style_mapping: Dict[str, Any],
     font_role_map: Optional[Dict[str, Any]],
     enable_footnotes: bool,
     strip_headers_heuristic: bool,
@@ -2736,6 +3590,10 @@ def _process_single_pdf_page_layout(
     audit_data: Dict[str, Any],
     para_metas_by_id: Optional[Dict[int, Dict[str, Any]]] = None,
     page_snapshots: Optional[List[Dict[str, Any]]] = None,
+    has_part_level: bool = False,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    template_style_names: Optional[Set[str]] = None,
 ) -> None:
     page_h = page.rect.height
     page_w = page.rect.width
@@ -2762,6 +3620,7 @@ def _process_single_pdf_page_layout(
     page_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks)
     base_x0, max_x1 = _compute_page_x_margins(body_blocks, page_w)
     flow_items = _build_interleaved_flow_items(body_blocks, figure_blocks, page_tables, reconstructed_tables)
+    flow_items = _organize_figure_groups_and_captions(flow_items, body_font, body_size)
     ai_heading_by_block = _review_page_ai_heading_candidates(
         body_blocks, page_num, page_w, body_size, body_font, font_role_map,
         style_mapping, ai_font_decision_cache, retained_font_suggestions, audit_data,
@@ -2783,6 +3642,7 @@ def _process_single_pdf_page_layout(
         "last_flushed_para_text": "",
         "first_line_bbox": None,
         "first_raw_line": "",
+        "prev_caption_cluster_flush": False,
         "para_metas_by_id": para_metas_by_id,
     }
 
@@ -2791,16 +3651,26 @@ def _process_single_pdf_page_layout(
             item, state, page_num, page_w, page_h, body_font, body_size, enable_footnotes,
             page_footnotes, style_mapping, all_image_blocks, page_paragraphs, page_records, audit_data,
             page=page,
+            preserve_inline_formatting=preserve_inline_formatting,
+            template_style_names=template_style_names,
+            has_part_level=has_part_level,
         ):
             continue
         _process_text_flow_item(
             item, page, state, page_num, page_w, base_x0, max_x1, body_font, body_size,
             toc_index, toc_page_offset, font_role_map, style_mapping, ai_heading_by_block,
             ai_boundary_by_item, ai_kaiti_classifier, page_footnotes, page_paragraphs, page_records, audit_data,
+            has_part_level=has_part_level,
+            preserve_inline_formatting=preserve_inline_formatting,
+            inline_style_mapping=inline_style_mapping,
+            template_style_names=template_style_names,
         )
 
     _flush_accumulated_paragraph(
-        state, page_num, body_font, body_size, style_mapping, page_paragraphs, page_records, audit_data
+        state, page_num, body_font, body_size, style_mapping, page_paragraphs, page_records, audit_data,
+        preserve_inline_formatting=preserve_inline_formatting,
+        template_style_names=template_style_names,
+        has_part_level=has_part_level,
     )
     _finalize_page_footnotes(page_footnotes, page_num, page_paragraphs, page_records, audit_data)
     if page_snapshots is not None:
@@ -2827,16 +3697,113 @@ def _process_single_pdf_page_layout(
             final_md_pages.append("\n\n".join(page_paragraphs))
 
 
+def _detect_front_matter_page_indices(doc: fitz.Document) -> Set[int]:
+    """
+    Identify 0-based page indices belonging strictly to TOC pages or leading
+    copyright/CIP pages (pages 1..6 matching >= 3 copyright keywords).
+    Never truncates forward to Chapter 1.
+    """
+    skip_indices: Set[int] = set()
+    total_pages = len(doc)
+    if find_toc_pages_vector is not None:
+        try:
+            toc_start, toc_end = find_toc_pages_vector(doc)
+            if toc_start is not None:
+                end_i = toc_end if toc_end is not None else toc_start
+                for p_i in range(max(0, int(toc_start)), min(total_pages, int(end_i) + 1)):
+                    skip_indices.add(p_i)
+        except Exception:
+            pass
+
+    for p_i in range(min(total_pages, 6)):
+        if p_i in skip_indices:
+            continue
+        try:
+            page_text = _clean_control_chars(str(getattr(doc[p_i], "get_text")("text") or ""))
+        except Exception:
+            continue
+        compact = re.sub(r'\s+', '', page_text).lower()
+        hits = sum(
+            1 for kw_group in _FRONT_MATTER_COPYRIGHT_GROUPS
+            if any(kw.lower() in compact for kw in kw_group)
+        )
+        if hits >= 3:
+            skip_indices.add(p_i)
+    return skip_indices
+
+
+def _load_font_and_inline_mappings(
+    fonts_json_path: Optional[str],
+    style_mapping: Dict[str, Any],
+    explicit_inline_mapping: Optional[Dict[str, Any]],
+) -> Tuple[Dict[str, Any], Dict[str, Any], Optional[str]]:
+    active_fonts = fonts_json_path if fonts_json_path is not None else _fonts_json
+    if active_fonts is None:
+        active_fonts = _DEFAULT_CONFIG_FONTS_JSON
+
+    font_role_map: Dict[str, Any] = {}
+    inline_from_fonts: Dict[str, Any] = {}
+
+    for mod_prefix in ("src.scripts.pdf_font_analyzer", "scripts.pdf_font_analyzer"):
+        try:
+            mod = __import__(mod_prefix, fromlist=["get_font_role_map", "load_inline_style_mapping"])
+            get_fn = getattr(mod, "get_font_role_map", None)
+            if callable(get_fn):
+                raw_map = get_fn(active_fonts)
+                if isinstance(raw_map, dict):
+                    font_role_map = {
+                        k: v for k, v in raw_map.items()
+                        if isinstance(k, str) and not k.startswith("_")
+                    }
+            load_inline_fn = getattr(mod, "load_inline_style_mapping", None)
+            if callable(load_inline_fn):
+                raw_inline = load_inline_fn(active_fonts)
+                if isinstance(raw_inline, dict):
+                    inline_from_fonts = raw_inline
+            break
+        except Exception:
+            continue
+
+    if not inline_from_fonts and active_fonts and os.path.isfile(active_fonts):
+        is_default_cfg = (
+            os.path.normcase(os.path.abspath(active_fonts))
+            == os.path.normcase(os.path.abspath(_DEFAULT_CONFIG_FONTS_JSON))
+        )
+        if not is_default_cfg:
+            try:
+                with open(active_fonts, "r", encoding="utf-8") as f:
+                    raw_json = json.load(f)
+                if isinstance(raw_json, dict) and isinstance(raw_json.get("_inline_style_mapping"), dict):
+                    inline_from_fonts = dict(raw_json["_inline_style_mapping"])
+            except Exception:
+                pass
+
+    merged_inline: Dict[str, Any] = {}
+    if inline_from_fonts:
+        merged_inline.update(inline_from_fonts)
+    sm_inline = style_mapping.get("inline_style_mapping") if isinstance(style_mapping, dict) else None
+    if isinstance(sm_inline, dict):
+        merged_inline.update(sm_inline)
+    if isinstance(explicit_inline_mapping, dict):
+        merged_inline.update(explicit_inline_mapping)
+
+    return font_role_map, merged_inline, active_fonts
+
+
 def _parse_pdf_layout_flow(
     doc: fitz.Document,
     pdf_name: str = "",
-    style_mapping: Optional[Dict[str, str]] = None,
+    style_mapping: Optional[Dict[str, Any]] = None,
     font_role_map: Optional[Dict[str, Any]] = None,
     enable_footnotes: bool = True,
     ai_kaiti_classifier: Optional[Any] = None,
     progress_callback: Optional[Callable[[int, str], None]] = None,
     page_range: Optional[Tuple[int, int]] = None,
     strip_headers_heuristic: bool = False,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    template_style_names: Optional[Set[str]] = None,
+    strip_front_matter: bool = False,
 ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]:
     """
     純記憶體版面與流式閱讀解析核心 (Pure Parsing Core)。
@@ -2849,8 +3816,11 @@ def _parse_pdf_layout_flow(
     body_font = doc_profile.get("body_font", "")
     toc_index = doc_profile.get("toc_index", {})
     toc_page_offset = [0 if doc_profile.get("is_native_toc") else None]
+    has_part_level = bool(doc_profile.get("has_part_level", False))
     if toc_index:
         print(f"[DocProfile] 成功建立標題索引共 {len(toc_index)} 筆 (原生書籤: {doc_profile.get('is_native_toc')})，正文基準: {body_size}pt / '{body_font}'")
+
+    front_matter_skip_indices = _detect_front_matter_page_indices(doc) if strip_front_matter else set()
 
     retained_font_suggestions: Dict[str, Dict[str, Any]] = {}
     ai_font_decision_cache = _build_ai_font_decision_cache(font_role_map)
@@ -2866,6 +3836,8 @@ def _parse_pdf_layout_flow(
     end_page_idx = min(total_pages, page_range[1]) if page_range else total_pages
 
     for page_idx in range(start_page_idx, end_page_idx):
+        if page_idx in front_matter_skip_indices:
+            continue
         page_num = page_idx + 1
         if progress_callback:
             progress_callback(int((page_num / total_pages) * 85), f"[INFO] 正在解析第 {page_num}/{total_pages} 頁 (版面/樣式/腳注抽取)...")
@@ -2875,6 +3847,10 @@ def _parse_pdf_layout_flow(
             ai_kaiti_classifier, ai_font_decision_cache, retained_font_suggestions,
             final_md_pages, all_image_blocks, layout_records, audit_data,
             para_metas_by_id=para_metas_by_id, page_snapshots=page_snapshots,
+            has_part_level=has_part_level,
+            preserve_inline_formatting=preserve_inline_formatting,
+            inline_style_mapping=inline_style_mapping,
+            template_style_names=template_style_names,
         )
 
     _merge_cross_page_layout_tables(page_snapshots)
@@ -2905,12 +3881,16 @@ def process_book_vector_pdf(
     enable_footnotes: bool = True,
     isolate_images_by_stem: Optional[bool] = None,
     fonts_json_path: Optional[str] = None,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    template_style_names: Optional[Set[str]] = None,
+    strip_front_matter: bool = False,
 ):
     """
     Extract vector PDF with:
     1. Header / footer removal
     2. Footnote parsing, anchor substitution, and footnote block formatting
-    3. Heading level classification (H1, H2, H3) + custom Word style mapping
+    3. Heading level classification (H1-H4) + custom Word style mapping
     4. Paragraph reflow (eliminating PDF line-wrap broken sentences)
     5. Returns audit report data dict
     """
@@ -2927,23 +3907,9 @@ def process_book_vector_pdf(
         except Exception:
             style_mapping = {}
 
-    # ── 讀取人工字體角色對應表（fonts.json）──
-    # 優先順序高於規則型 regex，讓使用者的手動設定生效。
-    try:
-        from src.scripts.pdf_font_analyzer import get_font_role_map
-        _active_fonts = fonts_json_path if fonts_json_path is not None else _fonts_json
-        if _active_fonts is None:
-            _active_fonts = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json'))
-        font_role_map = get_font_role_map(_active_fonts)
-    except Exception:
-        try:
-            from scripts.pdf_font_analyzer import get_font_role_map
-            _active_fonts = fonts_json_path if fonts_json_path is not None else _fonts_json
-            if _active_fonts is None:
-                _active_fonts = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json'))
-            font_role_map = get_font_role_map(_active_fonts)
-        except Exception:
-            font_role_map = {}
+    font_role_map, effective_inline_mapping, _active_fonts = _load_font_and_inline_mappings(
+        fonts_json_path, style_mapping, inline_style_mapping
+    )
     if font_role_map:
         print(f"[FontMap] 已載入人工字體對應表，共 {len(font_role_map)} 筆")
 
@@ -2971,6 +3937,8 @@ def process_book_vector_pdf(
     except ImportError:
         pass
 
+    norm_template_styles = set(template_style_names) if template_style_names is not None else None
+
     doc = fitz.open(pdf_path)
     try:
         final_md_pages, all_image_blocks, audit_data, _ = _parse_pdf_layout_flow(
@@ -2981,26 +3949,33 @@ def process_book_vector_pdf(
             enable_footnotes=enable_footnotes,
             ai_kaiti_classifier=ai_kaiti_classifier,
             progress_callback=progress_callback,
+            preserve_inline_formatting=preserve_inline_formatting,
+            inline_style_mapping=effective_inline_mapping,
+            template_style_names=norm_template_styles,
+            strip_front_matter=strip_front_matter,
         )
     finally:
         doc.close()
 
     retained_suggestions = audit_data.get("ai_layout", {}).get("retained_font_suggestions")
-    if retained_suggestions:
+    _active_fonts_out = fonts_json_path if fonts_json_path is not None else _fonts_json
+    is_real_config_fonts = bool(
+        _active_fonts_out
+        and os.path.normcase(os.path.abspath(_active_fonts_out))
+        == os.path.normcase(os.path.abspath(_DEFAULT_CONFIG_FONTS_JSON))
+    )
+    if retained_suggestions and _active_fonts_out and not is_real_config_fonts:
         try:
             from src.scripts.pdf_font_analyzer import save_ai_layout_suggestions_to_fonts_json
-            _active_fonts_out = fonts_json_path if fonts_json_path is not None else _fonts_json
-            if _active_fonts_out is None:
-                _active_fonts_out = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json'))
             saved_cnt = save_ai_layout_suggestions_to_fonts_json(_active_fonts_out, retained_suggestions)
             if saved_cnt > 0:
                 print(f"[FontMap] 已保留 {saved_cnt} 筆 AI 版面預判字型建議至 fonts.json 供人工審核")
         except Exception:
             pass
-            
+
     # Write final Markdown file
     full_markdown = "\n\n".join(final_md_pages)
-    
+
     # ── Phase 2: Image Extraction for PyMuPDF (with per-book namespace isolation) ──
     use_stem_subdir = isolate_images_by_stem if isolate_images_by_stem is not None else bool(output_stem)
     images_dir = os.path.join(output_dir, "images", stem) if use_stem_subdir else os.path.join(output_dir, "images")
@@ -3019,18 +3994,46 @@ def process_book_vector_pdf(
         except Exception as img_err:
             if progress_callback:
                 progress_callback(85, f"[WARN] 圖片提取失敗: {img_err}")
-                
-    # ── Replace image placeholders with actual paths ──
-    def _repl_placeholder(match):
-        p_num = int(match.group(1))
-        b_idx = int(match.group(2))
-        saved_path = image_path_map.get((p_num, b_idx))
-        if saved_path:
-            img_rel = os.path.relpath(saved_path, output_dir).replace("\\", "/")
-            return f"![]({img_rel}){{width=80%}}"
-        return "" # Remove placeholder if not found
 
-    full_markdown = _IMG_PLACEHOLDER_RE.sub(_repl_placeholder, full_markdown)
+    # ── Replace image placeholders with actual paths (A3 line-grouped widths) ──
+    def _replace_image_placeholder_lines(text: str) -> str:
+        ends_nl = text.endswith("\n")
+        out_lines: List[str] = []
+        for ln in text.splitlines():
+            if "_IMG_PLACEHOLDER_" not in ln:
+                out_lines.append(ln)
+                continue
+            matches = list(_IMG_PLACEHOLDER_RE.finditer(ln))
+            if not matches:
+                out_lines.append(ln)
+                continue
+            valid_keys = {
+                (int(m.group(1)), int(m.group(2)))
+                for m in matches
+                if image_path_map.get((int(m.group(1)), int(m.group(2))))
+            }
+            k = len(valid_keys)
+            if k == 0:
+                out_lines.append(_IMG_PLACEHOLDER_RE.sub("", ln).strip())
+                continue
+            width_pct = 80 if k == 1 else min(48, int(92 / k))
+
+            def _repl_match(m: re.Match[str]) -> str:
+                key = (int(m.group(1)), int(m.group(2)))
+                saved_path = image_path_map.get(key)
+                if not saved_path:
+                    return ""
+                img_rel = os.path.relpath(saved_path, output_dir).replace("\\", "/")
+                return f"![]({img_rel}){{width={width_pct}%}}"
+
+            replaced_ln = _IMG_PLACEHOLDER_RE.sub(_repl_match, ln)
+            if not _IMG_PLACEHOLDER_RE.sub("", ln).strip():
+                replaced_ln = " ".join(replaced_ln.split())
+            out_lines.append(replaced_ln)
+        joined = "\n".join(out_lines)
+        return f"{joined}\n" if ends_nl and not joined.endswith("\n") else joined
+
+    full_markdown = _replace_image_placeholder_lines(full_markdown)
     
     # ── 統一後處理深模組 ──
     from src.extraction.post_processor import postprocess_markdown
@@ -3221,7 +4224,7 @@ def build_book_ast(
 
 def extract_book_vector_ast(
     pdf_path: str | Path,
-    style_mapping: Optional[Dict[str, str]] = None,
+    style_mapping: Optional[Dict[str, Any]] = None,
     progress_callback: Optional[Callable[[int, str], None]] = None,
     no_footnote: bool = False,
     ai_kaiti: Optional[bool] = None,
@@ -3230,6 +4233,10 @@ def extract_book_vector_ast(
     split_level: int = 2,
     page_range: Optional[Tuple[int, int]] = None,
     fonts_json_path: Optional[str] = None,
+    preserve_inline_formatting: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    template_style_names: Optional[Set[str]] = None,
+    strip_front_matter: bool = False,
 ) -> BookAST:
     """
     Extracts vector PDF into a structured BookAST in pure memory.
@@ -3249,30 +4256,20 @@ def extract_book_vector_ast(
     elif no_footnote:
         enable_footnotes = False
 
-    if style_mapping is None:
-        style_mapping = {}
-    if isinstance(style_mapping, str):
+    style_map: Dict[str, Any] = {}
+    if isinstance(style_mapping, dict):
+        style_map = style_mapping
+    elif isinstance(style_mapping, str):
         try:
-            style_mapping = json.loads(style_mapping)
+            parsed_sm = json.loads(style_mapping)
+            if isinstance(parsed_sm, dict):
+                style_map = parsed_sm
         except Exception:
-            style_mapping = {}
+            style_map = {}
 
-    font_role_map = {}
-    try:
-        from src.scripts.pdf_font_analyzer import get_font_role_map
-        _active_fonts = fonts_json_path if fonts_json_path is not None else _fonts_json
-        if _active_fonts is None:
-            _active_fonts = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json'))
-        font_role_map = get_font_role_map(_active_fonts)
-    except Exception:
-        try:
-            from scripts.pdf_font_analyzer import get_font_role_map
-            _active_fonts = fonts_json_path if fonts_json_path is not None else _fonts_json
-            if _active_fonts is None:
-                _active_fonts = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'config', 'fonts.json'))
-            font_role_map = get_font_role_map(_active_fonts)
-        except Exception:
-            font_role_map = {}
+    font_role_map, effective_inline_mapping, _ = _load_font_and_inline_mappings(
+        fonts_json_path, style_map, inline_style_mapping
+    )
 
     ai_kaiti_classifier = None
     if ai_kaiti and AIKaitiClassifier is not None:
@@ -3289,17 +4286,23 @@ def extract_book_vector_ast(
         except Exception:
             ai_kaiti_classifier = None
 
+    norm_template_styles = set(template_style_names) if template_style_names is not None else None
+
     doc = fitz.open(pdf_path_str)
     try:
         _final_md_pages, all_image_blocks, audit_data, layout_records = _parse_pdf_layout_flow(
             doc=doc,
             pdf_name=os.path.basename(pdf_path_str),
-            style_mapping=style_mapping,
+            style_mapping=style_map,
             font_role_map=font_role_map,
             enable_footnotes=enable_footnotes,
             ai_kaiti_classifier=ai_kaiti_classifier,
             progress_callback=progress_callback,
             page_range=page_range,
+            preserve_inline_formatting=preserve_inline_formatting,
+            inline_style_mapping=effective_inline_mapping,
+            template_style_names=norm_template_styles,
+            strip_front_matter=strip_front_matter,
         )
         total_pages = len(doc)
     finally:
@@ -3314,6 +4317,19 @@ def extract_book_vector_ast(
         doc_profile=audit_data.get("doc_profile", {}),
         split_level=split_level,
     )
+
+
+if not TYPE_CHECKING:
+    try:
+        from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
+    except ImportError:
+        try:
+            from pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
+        except ImportError:
+            BookAST = Any
+            SectionAdapter = Any
+            SectionUnit = Any
+            ParagraphUnit = Any
 
 
 __all__ = [

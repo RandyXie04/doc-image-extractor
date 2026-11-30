@@ -108,7 +108,7 @@ def format_font_suggestion_diag_log(
 
 STYLE_ROLES = ("h1", "h2", "h3", "body", "caption", "quote")
 LAYOUT_ROLES = ("heading", "body", "caption", "quote", "uncertain")
-FONT_GROUP_ROLES = ("H1", "H2", "H3", "圖說", "楷體", "正文", "忽略")
+FONT_GROUP_ROLES = ("H1", "H2", "H3", "H4", "圖說", "楷體", "正文", "忽略")
 
 _ROLE_NORMALIZATION_MAP: Dict[str, str] = {
     "h1": "H1",
@@ -129,6 +129,12 @@ _ROLE_NORMALIZATION_MAP: Dict[str, str] = {
     "标题3": "H3",
     "三級標題": "H3",
     "三级标题": "H3",
+    "h4": "H4",
+    "heading4": "H4",
+    "標題4": "H4",
+    "标题4": "H4",
+    "四級標題": "H4",
+    "四级标题": "H4",
     "caption": "圖說",
     "圖說": "圖說",
     "图说": "圖說",
@@ -294,6 +300,19 @@ def validate_font_group_suggestions(
     return validated
 
 
+def _normalize_outline_level_for_prompt(raw_level: Any) -> Optional[int]:
+    """Accept 1-indexed OOXML-mapped outline levels (1..9); return None otherwise."""
+    if isinstance(raw_level, bool) or raw_level is None:
+        return None
+    if isinstance(raw_level, (int, float)):
+        lvl = int(raw_level)
+    elif isinstance(raw_level, str) and raw_level.strip().isdigit():
+        lvl = int(raw_level.strip())
+    else:
+        return None
+    return lvl if 1 <= lvl <= 9 else None
+
+
 def suggest_pdf_font_group_mappings(
     font_groups: Sequence[Mapping[str, Any]],
     docx_styles: Sequence[Mapping[str, Any]],
@@ -309,7 +328,7 @@ def suggest_pdf_font_group_mappings(
     styles_list = [
         {
             "name": str(s.get("name", "")).strip(),
-            "outline_level": s.get("outline_level"),
+            "outline_level": _normalize_outline_level_for_prompt(s.get("outline_level")),
             "font_size_pt": s.get("font_size_pt"),
             "bold": bool(s.get("bold", False)),
         }
@@ -430,8 +449,8 @@ def suggest_pdf_font_group_mappings(
             "頁面位置分布與限長樣本文字）以及目前 DOCX 範本段落樣式屬性，為每個 PDF 字體群組建議最適合的"
             "「內容角色 (role)」與「DOCX 範本樣式 (docx_style)」。\n"
             "規則：\n"
-            "1. role 只能是 H1、H2、H3、圖說、楷體、正文、忽略 或 null。\n"
-            "2. docx_style 只能從提供的 DOCX 範本樣式名稱中選擇；若範本無合適樣式或清單為空，填 null。\n"
+            "1. role 只能是 H1、H2、H3、H4、圖說、楷體、正文、忽略 或 null。\n"
+            "2. docx_style 只能從提供的 DOCX 範本樣式名稱中選擇；其中 outline_level 為 1-indexed（1~9 對應一至九級標題，1=H1、2=H2、3=H3、4=H4，null 表示非標題段落）。若範本無合適樣式或清單為空，填 null。\n"
             "3. 頁眉、頁碼或重複版權裝飾字體（如極高頻出現在 top/bottom 的短數字或書名頁眉）可建議為「忽略」。\n"
             "4. 僅做分類與樣式配對，嚴禁改寫樣本文字。請提供 0 到 1 的信心度 (confidence) 與簡短中文理由 (reason)。\n"
             f"DOCX 範本樣式：{styles_list}\n"
@@ -569,7 +588,7 @@ def validate_layout_reviews(
             confidence = 0.0
         role = review.get("role") if review else None
         level = review.get("level") if review else None
-        valid_level = level in (1, 2, 3) and not isinstance(level, bool)
+        valid_level = level in (1, 2, 3, 4) and not isinstance(level, bool)
         valid_role = role in LAYOUT_ROLES
         valid_pair = (role == "heading" and valid_level) or (role != "heading" and level is None)
         if review and valid_role and valid_pair and 0.0 <= confidence <= 1.0 and confidence >= confidence_threshold:
@@ -604,7 +623,7 @@ def review_uncertain_layout(
     prompt = (
         "判斷以下繁體/簡體中文書稿段落的角色。只依輸入文字與幾何/字體特徵判斷；"
         "不要改寫或補充文字。role 只能是 heading、body、caption、quote、uncertain；"
-        "heading 必須提供 1/2/3 層級，其餘 level 為 null。每筆提供 0 到 1 信心度與簡短依據。\n"
+        "heading 必須提供 1/2/3/4 層級，其餘 level 為 null。每筆提供 0 到 1 信心度與簡短依據。\n"
         f"候選：{source}"
     )
     try:
@@ -736,7 +755,7 @@ def suggest_docx_style_mapping(
         return result
     prompt = (
         "將文件角色對應到最適合的段落樣式。只能使用提供的樣式名稱，沒有合適樣式回傳 null。"
-        "使用 h1/h2/h3/body/caption/quote 六種角色。\n"
+        "使用 h1/h2/h3/body/caption/quote 六種角色（其中 outline_level 為 1-indexed 1~9：1 對應 h1、2 對應 h2、3 對應 h3，null 為非標題）。\n"
         f"樣式：{list(styles)}"
     )
     try:

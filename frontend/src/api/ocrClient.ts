@@ -38,6 +38,20 @@ export function validateFontScanResponse(raw: unknown): FontScanResponse {
   if (!Array.isArray(obj.fonts) || !Array.isArray(obj.docx_styles)) {
     throw new Error("[ContractViolation] FontScanResponse missing fonts[] or docx_styles[].");
   }
+  if (obj.docx_character_styles !== undefined && !Array.isArray(obj.docx_character_styles)) {
+    throw new Error("[ContractViolation] FontScanResponse.docx_character_styles must be an array.");
+  }
+  if (obj.inline_formats !== undefined && !Array.isArray(obj.inline_formats)) {
+    throw new Error("[ContractViolation] FontScanResponse.inline_formats must be an array.");
+  }
+  if (
+    obj.inline_style_mapping !== undefined &&
+    (typeof obj.inline_style_mapping !== "object" ||
+      obj.inline_style_mapping === null ||
+      Array.isArray(obj.inline_style_mapping))
+  ) {
+    throw new Error("[ContractViolation] FontScanResponse.inline_style_mapping must be an object.");
+  }
   return obj as unknown as FontScanResponse;
 }
 
