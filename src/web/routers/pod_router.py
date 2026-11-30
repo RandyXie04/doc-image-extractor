@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 import uuid
@@ -41,6 +42,7 @@ from src.web.schemas import (
     PodVlmContinuationResponse,
 )
 
+logger = logging.getLogger(__name__)
 router = APIRouter(tags=["pod_studio"])
 
 _POD_FINAL_DOCX_MD = frozenset({"Book_POD_Final.docx", "Book_POD_Final.md"})
@@ -371,6 +373,7 @@ async def pod_1_extract_raw(
                     enable_footnotes=False,
                 )
             except Exception as exc:
+                logger.exception("pod_1_extract_raw vector PDF extraction failed")
                 raise HTTPException(status_code=500, detail=f"向量 PDF 剖析失敗: {exc}")
         else:
             sections, ast_path, raw_docx_path = await asyncio.to_thread(
@@ -447,6 +450,7 @@ async def pod_2_compile_blueprint(
                     enable_footnotes=False,
                 )
             except Exception as exc:
+                logger.exception("pod_2_compile_blueprint vector PDF AST extraction failed")
                 raise HTTPException(
                     status_code=500,
                     detail=f"向量 PDF AST 抽取失敗: {exc}",
@@ -667,6 +671,7 @@ async def pod_vlm_continuation(
                     enable_footnotes=False,
                 )
             except Exception as e:
+                logger.exception("pod_vlm_continuation vector PDF extraction failed")
                 raise HTTPException(status_code=500, detail=f"向量 PDF 生稿剖析失敗: {e}")
         else:
             await asyncio.to_thread(

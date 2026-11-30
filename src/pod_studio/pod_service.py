@@ -37,6 +37,16 @@ except ImportError:
         extract_book_vector_ast = None
 
 
+_XML_ILLEGAL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def _sanitize_xml_text(text: str) -> str:
+    """Strips XML 1.0 illegal control characters (e.g. \\x07 BEL) before python-docx serialization."""
+    if not text:
+        return ""
+    return _XML_ILLEGAL_CHAR_RE.sub("", text)
+
+
 def extract_raw_from_pdf(
     pdf_path: str | Path,
     session_dir: str | Path,
@@ -111,17 +121,18 @@ def extract_raw_from_pdf(
         raw_docx_path = s_dir / "Book_raw.docx"
         doc_out = docx.Document()
         for sec in sections:
-            if sec.title != "__PREAMBLE__":
+            sec_title = _sanitize_xml_text(sec.title)
+            if sec_title != "__PREAMBLE__":
                 h_style = f"Heading {min(sec.level, 3)}"
-                doc_out.add_paragraph(sec.title, style=h_style)
+                doc_out.add_paragraph(sec_title, style=h_style)
             for p in sec.paragraphs:
-                p_txt = p.raw_text.strip()
+                p_txt = _sanitize_xml_text(p.raw_text).strip()
                 if not p_txt:
                     continue
                 m_h = re.match(r'^(#+)\s+(.+)$', p_txt)
                 if m_h:
                     h_txt = m_h.group(2).strip()
-                    if sec.title != "__PREAMBLE__" and h_txt == sec.title:
+                    if sec_title != "__PREAMBLE__" and h_txt == sec_title:
                         continue
                     h_lvl = min(len(m_h.group(1)), 3)
                     doc_out.add_paragraph(h_txt, style=f"Heading {h_lvl}")
@@ -229,11 +240,14 @@ def extract_raw_from_pdf(
         raw_docx_path = s_dir / "Book_raw.docx"
         doc_out = docx.Document()
         for sec in sections:
-            if sec.title != "__PREAMBLE__":
+            sec_title = _sanitize_xml_text(sec.title)
+            if sec_title != "__PREAMBLE__":
                 h_style = f"Heading {min(sec.level, 3)}"
-                doc_out.add_paragraph(sec.title, style=h_style)
+                doc_out.add_paragraph(sec_title, style=h_style)
             for p in sec.paragraphs:
-                doc_out.add_paragraph(p.raw_text)
+                p_txt = _sanitize_xml_text(p.raw_text)
+                if p_txt:
+                    doc_out.add_paragraph(p_txt)
         doc_out.save(str(raw_docx_path))
 
         return sections, ast_path, raw_docx_path
@@ -280,10 +294,13 @@ def extract_raw_from_markdown(
     raw_docx_path = s_dir / "Book_raw.docx"
     doc_out = docx.Document()
     for sec in sections:
-        if sec.title != "__PREAMBLE__":
-            doc_out.add_paragraph(sec.title, style=f"Heading {min(sec.level, 3)}")
+        sec_title = _sanitize_xml_text(sec.title)
+        if sec_title != "__PREAMBLE__":
+            doc_out.add_paragraph(sec_title, style=f"Heading {min(sec.level, 3)}")
         for p in sec.paragraphs:
-            doc_out.add_paragraph(p.raw_text)
+            p_txt = _sanitize_xml_text(p.raw_text)
+            if p_txt:
+                doc_out.add_paragraph(p_txt)
     doc_out.save(str(raw_docx_path))
 
     return sections, ast_path, raw_docx_path
@@ -674,7 +691,7 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
                 p_cell = cell.paragraphs[0]
                 p_cell.style = normal_style
                 p_cell.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                run = p_cell.add_run(h_text)
+                run = p_cell.add_run(_sanitize_xml_text(h_text))
                 run.bold = True
 
             for row_idx, r_data in enumerate(rows, start=1):
@@ -685,7 +702,7 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
                     p_cell = cell.paragraphs[0]
                     p_cell.style = normal_style
                     p_cell.alignment = WD_ALIGN_PARAGRAPH.CENTER if col_idx > 0 else WD_ALIGN_PARAGRAPH.LEFT
-                    p_cell.add_run(val)
+                    p_cell.add_run(_sanitize_xml_text(val))
 
             cap_p._p.addnext(table._tbl)
             for rem_p in remnants_to_remove:

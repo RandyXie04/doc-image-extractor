@@ -235,6 +235,9 @@ class DocxSerializer:
         """Adds runs to paragraph, translating inline <sup> and <sub> tags to OpenXML runs."""
         if not text:
             return
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]", "", text)
+        if not text:
+            return
         pos = 0
         for m in _SUP_SUB_RE.finditer(text):
             if m.start() > pos:
