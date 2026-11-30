@@ -1502,6 +1502,94 @@ def _line_record_to_pymupdf_line(
         "spans": py_spans,
     }
 
+_STANDALONE_FN_CALLOUT_RE = re.compile(
+    r'^\s*(?:[\[［〔【]\s*\d{1,3}\s*[\]］〕】]|[\u2460-\u2473\u3251-\u325f]|[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)\s*$'
+)
+_PURE_SUP_DIGITS_RE = re.compile(r'^\s*[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+\s*$')
+
+
+def _attach_detached_superscript_footnotes(
+    body_blocks: List[Dict[str, Any]],
+    body_size: float,
+    page_footnotes: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    僅在當頁存在頁底腳注時，將 PDF 行尾或行中被單獨切出的上標腳注區塊（如 [4]）精準黏回原句位置；
+    嚴格排除數學指數、化學價數、度量單位（如 m²、10³）與非當頁腳注編號。
+    """
+    if len(body_blocks) < 2 or not page_footnotes:
+        return body_blocks
+
+    valid_fn_ids: Set[int] = {
+        int(fn["id"]) for fn in page_footnotes if fn.get("id") is not None
+    }
+    if not valid_fn_ids:
+        return body_blocks
+
+    detached_indices: Set[int] = set()
+    for i, b in enumerate(body_blocks):
+        lines = b.get("lines", [])
+        if len(lines) != 1:
+            continue
+        spans = lines[0].get("spans", [])
+        txt = "".join(s.get("text", "") for s in spans).strip()
+        if not _STANDALONE_FN_CALLOUT_RE.match(txt):
+            continue
+
+        # 防呆鎖 1：標記對應的數字必須確實存在於當頁頁底腳注清單中
+        cand_id = _circled_to_int(txt)
+        if cand_id not in valid_fn_ids:
+            continue
+
+        sizes = [float(s.get("size") or body_size) for s in spans if (s.get("text") or "").strip()]
+        avg_sz = sum(sizes) / len(sizes) if sizes else body_size
+        if avg_sz > body_size * 0.88:
+            continue
+
+        b_bbox = b.get("bbox", [0.0, 0.0, 0.0, 0.0])
+        bx0, by0, bx1, by1 = float(b_bbox[0]), float(b_bbox[1]), float(b_bbox[2]), float(b_bbox[3])
+        by_mid = (by0 + by1) * 0.5
+        is_pure_sup_digit = _PURE_SUP_DIGITS_RE.match(txt) is not None
+
+        best_target: Optional[Tuple[Dict[str, Any], Dict[str, Any], int]] = None
+        best_dist = 1e9
+        for j, tgt_b in enumerate(body_blocks):
+            if i == j or j in detached_indices:
+                continue
+            for tgt_ln in tgt_b.get("lines", []):
+                tb = tgt_ln.get("bbox") or tgt_b.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                ty0, ty1 = _pymupdf_line_core_y_bounds(tgt_ln, tb)
+                if not ((ty0 - body_size * 0.45) <= by_mid <= ty1 and by1 >= (ty0 - 2.0)):
+                    continue
+
+                tgt_spans = tgt_ln.get("spans", [])
+                for s_idx, sp in enumerate(tgt_spans):
+                    sb = sp.get("bbox")
+                    if not sb or len(sb) < 4:
+                        continue
+                    sx1 = float(sb[2])
+                    if bx0 >= sx1 - max(4.0, avg_sz * 0.8) and (bx0 - sx1) <= body_size * 2.5:
+                        # 防呆鎖 2：若為純上標數字（如 ²、³），左方若緊鄰英文、數字或運算符（如 m²、10³、x²）則略過
+                        if is_pure_sup_digit:
+                            sp_txt = str(sp.get("text") or "").rstrip()
+                            if sp_txt and re.search(r'[0-9A-Za-z\)\]\+\-=]$', sp_txt):
+                                continue
+                        dist = abs(by1 - (ty0 + ty1) * 0.5) + abs(bx0 - sx1) * 0.2
+                        if dist < best_dist:
+                            best_dist = dist
+                            best_target = (tgt_b, tgt_ln, s_idx + 1)
+
+        if best_target is not None:
+            tgt_b, tgt_ln, insert_pos = best_target
+            tgt_spans_list = tgt_ln.setdefault("spans", [])
+            tgt_spans_list[insert_pos:insert_pos] = spans
+            tgt_ln["bbox"] = _union_bboxes([tgt_ln.get("bbox"), b_bbox]) or tgt_ln.get("bbox")
+            tgt_b["bbox"] = _union_bboxes([tgt_b.get("bbox"), b_bbox]) or tgt_b.get("bbox")
+            detached_indices.add(i)
+
+    if not detached_indices:
+        return body_blocks
+    return [b for idx, b in enumerate(body_blocks) if idx not in detached_indices]
 
 def _stitch_body_lines_into_blocks(
     body_blocks: List[Dict[str, Any]],
@@ -2862,8 +2950,8 @@ def _format_line_with_inline_markup(
     if fn_line == raw_line:
         mapped_chunks: List[List[str]] = [[raw_line[s:e], k] for s, e, k in segments if s < e]
     else:
-        # 先將 [^pN_M] 腳注標記替換為不會與原文重複的單一佔位字元，避免被 SequenceMatcher 拆碎包進 <sup>
         fn_tokens: Dict[str, str] = {}
+
         def _mask_fn_token(m: re.Match[str]) -> str:
             ph = chr(0xF100 + len(fn_tokens))
             while ph in raw_line or ph in fn_tokens:
@@ -3616,7 +3704,7 @@ def _process_single_pdf_page_layout(
     reconstructed_tables = _detect_three_line_tables(page, blocks, table_bboxes)
 
     try:
-        is_cropped = bool(
+        is_cropped = (
             getattr(page, "cropbox", None) is not None
             and getattr(page, "mediabox", None) is not None
             and page.cropbox != page.mediabox
@@ -3628,8 +3716,10 @@ def _process_single_pdf_page_layout(
         blocks, page_w, page_h, body_size, enable_footnotes, strip_headers_heuristic, table_bboxes, audit_data,
         is_cropped=is_cropped,
     )
-    body_blocks = _stitch_body_lines_into_blocks(body_blocks, body_size)
     page_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks)
+    if enable_footnotes and page_footnotes:
+    body_blocks = _attach_detached_superscript_footnotes(body_blocks, body_size, page_footnotes)
+    body_blocks = _stitch_body_lines_into_blocks(body_blocks, body_size)
     base_x0, max_x1 = _compute_page_x_margins(body_blocks, page_w)
     flow_items = _build_interleaved_flow_items(body_blocks, figure_blocks, page_tables, reconstructed_tables)
     flow_items = _organize_figure_groups_and_captions(flow_items, body_font, body_size)
