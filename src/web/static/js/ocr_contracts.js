@@ -59,7 +59,7 @@ export function assertFontScanContract(raw) {
   if (obj.inline_style_mapping !== undefined && !isPlainObject(obj.inline_style_mapping)) {
     throw new Error("[ContractViolation] FontScanResponse.inline_style_mapping must be an object.");
   }
-  return /** @type {{
+  const result = /** @type {{
     fonts: Array<Record<string, unknown>>,
     docx_styles: string[],
     default_roles: string[],
@@ -67,6 +67,7 @@ export function assertFontScanContract(raw) {
     inline_formats?: Array<Record<string, unknown>>,
     inline_style_mapping?: Record<string, unknown>
   }} */ (obj);
+  return result;
 }
 
 if (typeof window !== "undefined") {
