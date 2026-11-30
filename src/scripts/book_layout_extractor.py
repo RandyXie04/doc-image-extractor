@@ -2862,8 +2862,18 @@ def _format_line_with_inline_markup(
     if fn_line == raw_line:
         mapped_chunks: List[List[str]] = [[raw_line[s:e], k] for s, e, k in segments if s < e]
     else:
+        # 先將 [^pN_M] 腳注標記替換為不會與原文重複的單一佔位字元，避免被 SequenceMatcher 拆碎包進 <sup>
+        fn_tokens: Dict[str, str] = {}
+        def _mask_fn_token(m: re.Match[str]) -> str:
+            ph = chr(0xF100 + len(fn_tokens))
+            while ph in raw_line or ph in fn_tokens:
+                ph = chr(ord(ph) + 1)
+            fn_tokens[ph] = m.group(0)
+            return ph
+
+        fn_masked = re.sub(r'\[\^p\d+_\d+\]', _mask_fn_token, fn_line)
         mapped_chunks = []
-        matcher = difflib.SequenceMatcher(None, raw_line, fn_line, autojunk=False)
+        matcher = difflib.SequenceMatcher(None, raw_line, fn_masked, autojunk=False)
         for tag, i1, i2, j1, j2 in matcher.get_opcodes():
             if tag == "equal":
                 for s, e, k in segments:
@@ -2872,7 +2882,9 @@ def _format_line_with_inline_markup(
                     if ov0 < ov1:
                         mapped_chunks.append([raw_line[ov0:ov1], k])
             else:
-                rep = fn_line[j1:j2]
+                rep = fn_masked[j1:j2]
+                for ch_ph, orig_fn in fn_tokens.items():
+                    rep = rep.replace(ch_ph, orig_fn)
                 if rep:
                     mapped_chunks.append([rep, "plain"])
 

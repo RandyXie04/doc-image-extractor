@@ -1323,15 +1323,25 @@ def apply_template_style_whitelist_and_mappings_to_docx(
                 if rPr.find(qn('w:i')) is None:
                     rPr.append(OxmlElement('w:i'))
 
-    # A1: Enforce template whitelist on all paragraph/run styles and strip phantom <w:style> nodes
+# A1: Enforce template whitelist on all paragraph/run styles and strip phantom <w:style> nodes
     if tpl_ids or tpl_names:
         styles_root = doc.styles.element
         valid_out_ids: Set[str] = set()
+        builtin_fn_styles = {
+            "footnotereference", "footnotetext", "footnoteblocktext",
+            "footnote reference", "footnote text", "footnote block text",
+            "註腳參考", "註腳文字", "脚注引用", "脚注文本",
+        }
         for st_el in list(styles_root.findall(qn('w:style'))):
             sid = st_el.get(qn('w:styleId'))
             name_el = st_el.find(qn('w:name'))
             sname = name_el.get(qn('w:val')) if name_el is not None else None
-            if (sid and sid in tpl_ids) or (sname and sname in tpl_names):
+            if (
+                (sid and sid in tpl_ids)
+                or (sname and sname in tpl_names)
+                or (sid and sid.lower() in builtin_fn_styles)
+                or (sname and sname.lower() in builtin_fn_styles)
+            ):
                 if sid:
                     valid_out_ids.add(sid)
             else:
@@ -1634,6 +1644,20 @@ def main():
             # 確保圖片序列獨立成段（保留同行並排多圖 ![](){..} ![](){..}，不於其間強插空行）
             md_content = isolate_markdown_image_lines(md_content)
 
+            # --- 自動修復被 <sup> 切碎的 Pandoc 腳注標記，並確保頁底腳注定義獨立成段 ---
+            md_content = re.sub(r'<sup>\s*\[\s*</sup>(?=\s*\^p\d+_)', '[', md_content)
+            md_content = re.sub(r'(<sup>[^<]*?)\[\s*</sup>(?=\s*\^p\d+_)', r'\1</sup>[', md_content)
+            md_content = re.sub(r'(\[\s*\^p\d+_)\s*<sup>\s*(\d+)\s*</sup>\s*\]', r'\1\2]', md_content)
+            md_content = re.sub(
+                r'(\[\s*\^p\d+_)\s*(?:<sup>\s*)?(\d+)\s*(?:</sup>\s*)?(?:<sup>\s*)?\]\s*([^<]*?)\s*</sup>',
+                r'\1\2]\3',
+                md_content,
+            )
+            md_content = re.sub(r'\[\s*\^\s*(p\d+_\d+)\s*\]', r'[^\1]', md_content)
+            md_content = re.sub(r'(?<![\n}:])[ \t]*\n[ \t]*(\[\^p\d+_\d+\])(?!:)', r'\1', md_content)
+            md_content = re.sub(r'^\[\^(p\d+_\d+)\]:[ \t]*', r'[^\1]: ', md_content, flags=re.MULTILINE)
+            md_content = re.sub(r'(?<!\n)\n(\[\^p\d+_\d+\]: )', r'\n\n\1', md_content)
+            
             # 抽離 HTML <table>（保留 rowspan/colspan）並保護內文/GFM 表格中的 <sup>/<sub>
             md_content, extracted_html_tables = extract_html_tables_for_pandoc(md_content)
             md_content = protect_inline_scripts_for_pandoc(md_content)
