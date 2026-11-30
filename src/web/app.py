@@ -86,12 +86,19 @@ def run_full_cleanup() -> dict:
                 if val:
                     active_paths.add(Path(val))
 
+    for _, prog in list(ocr_progress_dict.items()):
+        if isinstance(prog, dict) and prog.get("status") in ("queued", "processing", "running"):
+            session_fonts = prog.get("session_fonts_json")
+            if session_fonts:
+                active_paths.add(Path(session_fonts))
+
     target_dirs = [
         PATHS.output_dir,
         PATHS.output_dir / "pod_workspaces",
         PATHS.input_dir,
         PATHS.data_dir / "database_text",
         PATHS.scratch_dir,
+        PATHS.scratch_dir / "font_mappings",
         PATHS.temp_base,
         PATHS.logs_dir,
     ]

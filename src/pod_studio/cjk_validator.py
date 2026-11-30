@@ -3,24 +3,31 @@
 CJK Skeleton Invariant & Defensive Gatekeeper
 =============================================
 Enforces strict character-level conservation across transformation pipelines:
-1. Zero-Deletion guarantee on CJK and alphanumeric characters (excluding explicit whitelist).
-2. Closed-Set Word style validation against template.docx / styles.xml.
-3. Traffic light audit classification: GREEN (clean), YELLOW (injected/repaired), RED (dropped/invalid).
+1. Zero-Deletion and Zero-Unauthorized-Rewrite guarantee on CJK and alphanumeric characters
+   (excluding explicit whitelist).
+2. Atomic PUA sentinel mapping for 【缺字】 (\uE000) and stripping of <sup>/<sub> inline tags.
+3. Closed-Set Word style validation against template.docx / styles.xml.
+4. Traffic light audit classification: GREEN (clean), YELLOW (injected/missing glyph), RED (dropped/replaced/invalid).
 """
 
 from __future__ import annotations
-import re
-import difflib
-from dataclasses import dataclass, field, asdict
-from typing import List, Set, Dict, Any, Optional, Iterable, Sequence
 
-# Regex matching core CJK unified ideographs, extensions, and standard alphanumeric characters
+import difflib
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set
+
+MISSING_GLYPH_TOKEN = "【缺字】"
+MISSING_GLYPH_SENTINEL = "\uE000"
+
+# Regex matching core CJK unified ideographs, extensions, standard alphanumerics, and PUA missing-glyph sentinel
 _CJK_SKELETON_RE = re.compile(
-    r'[\u4e00-\u9fff\u3400-\u4dbf\U00020000-\U0002ceafA-Za-z0-9]'
+    r'[\u4e00-\u9fff\u3400-\u4dbf\U00020000-\U0002ceafA-Za-z0-9\uE000]'
 )
 _CUSTOM_STYLE_RE = re.compile(r'\{custom-style="([^"]+)"\}')
 _PANDOC_FENCE_RE = re.compile(r':::\s*\{custom-style="([^"]+)"\}|:::')
 _IMAGE_MD_RE = re.compile(r'!\[.*?\]\(.*?\)(?:\{.*?\})?')
+_SUP_SUB_TAG_RE = re.compile(r'</?(?:sup|sub)>', re.IGNORECASE)
 
 
 @dataclass
@@ -53,23 +60,40 @@ class PODIntegrityValidator:
         allowed_injected_badges: Optional[Iterable[str]] = None,
     ):
         self.valid_docx_styles: Set[str] = set(valid_docx_styles or [])
-        self.allowed_badges: Set[str] = set(allowed_injected_badges or [])
+        self.allowed_badges: Set[str] = {
+            b for b in (allowed_injected_badges or [])
+            if b and b not in (MISSING_GLYPH_TOKEN, "缺字")
+        }
 
-    def extract_skeleton(self, text: str) -> str:
+    def extract_skeleton(
+        self,
+        text: str,
+        extra_allowed_badges: Optional[Iterable[str]] = None,
+    ) -> str:
         """
-        Strips markdown formatting, styles, images, and allowed injected badges,
-        leaving pure CJK characters and alphanumeric text.
+        Strips markdown formatting, styles, images, <sup>/<sub> tags, and allowed injected badges,
+        maps 【缺字】 to single PUA sentinel \uE000, leaving pure CJK/alphanumeric/sentinel sequence.
         """
-        # 1. Remove Markdown custom-style fences and attributes
+        # 1. Remove Markdown custom-style fences, attributes, images, and inline sup/sub tags
         cleaned = _PANDOC_FENCE_RE.sub('', text)
         cleaned = _CUSTOM_STYLE_RE.sub('', cleaned)
         cleaned = _IMAGE_MD_RE.sub('', cleaned)
+        cleaned = _SUP_SUB_TAG_RE.sub('', cleaned)
 
-        # 2. Remove known legitimately injected badges (e.g. 【導讀】, 【重點】)
-        for badge in self.allowed_badges:
+        # 2. Map 【缺字】 to single atomic PUA sentinel before badge stripping
+        cleaned = cleaned.replace(MISSING_GLYPH_TOKEN, MISSING_GLYPH_SENTINEL)
+
+        # 3. Remove known legitimately injected badges (e.g. 【導讀】, 【重點】)
+        badges = self.allowed_badges
+        if extra_allowed_badges:
+            badges = badges | {
+                b for b in extra_allowed_badges
+                if b and b not in (MISSING_GLYPH_TOKEN, "缺字")
+            }
+        for badge in badges:
             cleaned = cleaned.replace(badge, '')
 
-        # 3. Extract pure CJK and alphanumeric sequence
+        # 4. Extract pure CJK, alphanumeric, and missing-glyph sentinel sequence
         return "".join(_CJK_SKELETON_RE.findall(cleaned))
 
     def validate_section(
@@ -79,6 +103,7 @@ class PODIntegrityValidator:
         raw_text: str,
         processed_text: str,
         intentionally_deleted_texts: Optional[Sequence[str]] = None,
+        extra_allowed_badges: Optional[Iterable[str]] = None,
     ) -> CJKValidationResult:
         """
         Validates character conservation and style conformance for an individual section.
@@ -88,18 +113,18 @@ class PODIntegrityValidator:
             for del_txt in intentionally_deleted_texts:
                 baseline_raw = baseline_raw.replace(del_txt, '')
 
-        raw_skel = self.extract_skeleton(baseline_raw)
-        proc_skel = self.extract_skeleton(processed_text)
+        raw_skel = self.extract_skeleton(baseline_raw, extra_allowed_badges=extra_allowed_badges)
+        proc_skel = self.extract_skeleton(processed_text, extra_allowed_badges=extra_allowed_badges)
 
         # 1. Closed-set style validation
         used_styles = set(_CUSTOM_STYLE_RE.findall(processed_text))
-        invalid_styles = set()
+        invalid_styles: Set[str] = set()
         if self.valid_docx_styles:
             # Allow standard built-in structural styles by default
             invalid_styles = used_styles - self.valid_docx_styles - {"Normal", "Table Caption", "Caption"}
 
-        # 2. Sequence diff
-        matcher = difflib.SequenceMatcher(None, raw_skel, proc_skel)
+        # 2. Sequence diff (autojunk=False avoids false replace on >=200-char sections)
+        matcher = difflib.SequenceMatcher(None, raw_skel, proc_skel, autojunk=False)
         dropped_fragments: List[str] = []
         added_fragments: List[str] = []
         replaced_fragments: List[str] = []
@@ -116,26 +141,26 @@ class PODIntegrityValidator:
         added_count = sum(len(x) for x in added_fragments)
 
         # 3. Traffic light classification
-        # RED: Any character dropped OR invalid style used
-        # YELLOW: Characters added (e.g. visual repair) but zero dropped
+        # RED: Any character dropped, any unauthorized replace rewrite, OR invalid style used
+        # YELLOW: Characters added (e.g. non-whitelisted additions) with zero dropped/replaced
         # GREEN: 100% skeleton conservation
         status = "GREEN"
-        messages = []
+        messages: List[str] = []
 
         if dropped_count > 0:
             status = "RED"
             messages.append(f"檢測到靜默掉字 {dropped_count} 字: {dropped_fragments[:3]}")
+        if replaced_fragments:
+            status = "RED"
+            messages.append(f"檢測到未授權替換改寫 {len(replaced_fragments)} 處: {replaced_fragments[:3]}")
         if invalid_styles:
             status = "RED"
-            messages.append(f"使用未定義樣式: {list(invalid_styles)}")
+            messages.append(f"使用未定義樣式: {sorted(invalid_styles)}")
 
         if status != "RED":
             if added_count > 0:
                 status = "YELLOW"
                 messages.append(f"包含增補文字 {added_count} 字（需人工快速瀏覽）")
-            elif replaced_fragments:
-                status = "YELLOW"
-                messages.append(f"包含替換文字片段: {replaced_fragments[:3]}")
 
         if not messages:
             messages.append("漢字骨架 100% 守恆，樣式合規")
@@ -149,6 +174,6 @@ class PODIntegrityValidator:
             dropped_fragments=dropped_fragments,
             added_fragments=added_fragments,
             replaced_fragments=replaced_fragments,
-            invalid_styles=sorted(list(invalid_styles)),
+            invalid_styles=sorted(invalid_styles),
             message="; ".join(messages),
         )

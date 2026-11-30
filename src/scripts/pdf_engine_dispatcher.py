@@ -3,6 +3,7 @@ import argparse
 import os
 import json
 from pathlib import Path
+from typing import Optional
 import fitz
 
 # Anchor project root to sys.path
@@ -40,20 +41,48 @@ def is_vector_pdf(pdf_path, text_threshold=100):
         print(f"Error checking PDF type: {e}")
         return False
 
-def extract_with_pymupdf(pdf_path, output_dir, style_mapping, output_stem=None, no_footnote=True, ai_kaiti=False, ai_kaiti_threshold=0.65):
+def _load_template_style_names(template_path: Optional[str] = None) -> Optional[set[str]]:
+    """Resolve active template paragraph style names whitelist when available."""
+    try:
+        from src.utils.path_helper import resolve_active_template_path
+        from src.scripts.pdf_font_analyzer import read_docx_styles
+
+        resolved = resolve_active_template_path(template_path)
+        if resolved is None:
+            return None
+        names = read_docx_styles(str(resolved))
+        return set(names) if names else None
+    except Exception:
+        return None
+
+
+def extract_with_pymupdf(
+    pdf_path,
+    output_dir,
+    style_mapping,
+    output_stem=None,
+    no_footnote=True,
+    ai_kaiti=False,
+    ai_kaiti_threshold=0.65,
+    fonts_json_path=None,
+    preserve_inline_formatting: bool = False,
+    strip_front_matter: bool = False,
+    inline_style_mapping=None,
+    template_style_names=None,
+):
     """
     High-precision extraction using book_layout_extractor:
     - Header & footer removal
     - Footnotes extraction and dual-way anchor matching
-    - Heading style detection (H1, H2, H3)
+    - Heading style detection (H1, H2, H3, H4)
     - Paragraph line-wrap reflow
     """
     from src.scripts.book_layout_extractor import process_book_vector_pdf
-    
+
     def on_progress(percent, msg):
         print(json.dumps({"progress": percent, "message": msg}))
         sys.stdout.flush()
-        
+
     out_md_path, audit_data = process_book_vector_pdf(
         pdf_path=pdf_path,
         output_dir=output_dir,
@@ -62,14 +91,19 @@ def extract_with_pymupdf(pdf_path, output_dir, style_mapping, output_stem=None, 
         progress_callback=on_progress,
         enable_footnotes=not no_footnote,
         ai_kaiti=ai_kaiti,
-        ai_kaiti_threshold=ai_kaiti_threshold
+        ai_kaiti_threshold=ai_kaiti_threshold,
+        fonts_json_path=fonts_json_path,
+        preserve_inline_formatting=preserve_inline_formatting,
+        inline_style_mapping=inline_style_mapping,
+        template_style_names=template_style_names,
+        strip_front_matter=strip_front_matter,
     )
-    
+
     # Save structured audit tracking file
     audit_txt_path = os.path.join(output_dir, f"{output_stem or 'conversion'}_audit.json")
     with open(audit_txt_path, "w", encoding="utf-8") as f:
         json.dump(audit_data, f, ensure_ascii=False, indent=2)
-        
+
     print(json.dumps({"progress": 90, "message": f"[INFO] 版面分析與文字結構化完成，已消除頁眉頁碼並匹配 {audit_data['footnotes_matched'] + audit_data['footnotes_fallback']} 條腳注。"}))
     sys.stdout.flush()
     return out_md_path, audit_data
@@ -80,7 +114,9 @@ def main():
     parser.add_argument("--output_dir", type=str, default="data/03_output", help="Output directory")
     parser.add_argument("--output_stem", type=str, default=None, help="Stem name for output files")
     parser.add_argument("--style_mapping", type=str, default="{}", help="JSON string for heading style mapping")
-    parser.add_argument("--style_mapping_file", type=str, default=None, help="Path to JSON file for heading style mapping")
+    parser.add_argument("--style_mapping_file", "--style-mapping-file", dest="style_mapping_file", type=str, default=None, help="Path to JSON file for heading style mapping")
+    parser.add_argument("--fonts_json", "--fonts-json", dest="fonts_json", type=str, default=None, help="Path to session fonts.json mapping file")
+    parser.add_argument("--template_path", "--template", dest="template_path", type=str, default=None, help="Optional Word template .docx path for style whitelist")
     parser.add_argument("--engine", type=str, default="auto", choices=["auto", "pymupdf", "suryaocr", "rapiddoc"], help="Forced engine choice")
     parser.add_argument("--header_ratio", type=float, default=0.1)
     parser.add_argument("--footer_ratio", type=float, default=0.1)
@@ -89,6 +125,8 @@ def main():
     parser.add_argument("--no_footnote", action="store_true", help="Disable footnote extraction and matching")
     parser.add_argument("--ai_kaiti", action="store_true", help="Enable Gemini Vision AI Kaiti detection")
     parser.add_argument("--ai_kaiti_threshold", type=float, default=0.65, help="Confidence threshold for AI Kaiti detection")
+    parser.add_argument("--preserve-inline-formatting", "--preserve_inline_formatting", dest="preserve_inline_formatting", action="store_true", help="Emit inline sup/sub/italic/bold formatting in body text")
+    parser.add_argument("--strip-front-matter", "--strip_front_matter", dest="strip_front_matter", action="store_true", help="Strip detected TOC and copyright front-matter pages")
     args = parser.parse_args()
 
     if args.style_mapping_file and os.path.exists(args.style_mapping_file):
@@ -98,11 +136,19 @@ def main():
         except Exception as sm_err:
             print(f"[WARN] Failed to read style_mapping_file {args.style_mapping_file}: {sm_err}")
 
+    parsed_inline_mapping = None
+    try:
+        sm_obj = json.loads(args.style_mapping) if isinstance(args.style_mapping, str) else args.style_mapping
+        if isinstance(sm_obj, dict) and isinstance(sm_obj.get("inline_style_mapping"), dict):
+            parsed_inline_mapping = sm_obj.get("inline_style_mapping")
+    except Exception:
+        parsed_inline_mapping = None
+
     engine_choice = "suryaocr" if args.engine == "rapiddoc" else args.engine
-    
+
     print(json.dumps({"progress": 5, "message": "[INFO] 正在分析文件類型與文字密度..."}))
     sys.stdout.flush()
-    
+
     if engine_choice == "auto":
         if is_vector_pdf(args.file):
             print(json.dumps({"progress": 10, "message": "[INFO] 自動辨識為原生向量 PDF，切換至 PyMuPDF 高速引擎。"}))
@@ -113,10 +159,24 @@ def main():
     sys.stdout.flush()
 
     if engine_choice == "pymupdf":
+        template_style_names = (
+            _load_template_style_names(args.template_path)
+            if args.preserve_inline_formatting
+            else None
+        )
         extract_with_pymupdf(
-            args.file, args.output_dir, args.style_mapping,
-            output_stem=args.output_stem, no_footnote=args.no_footnote,
-            ai_kaiti=args.ai_kaiti, ai_kaiti_threshold=args.ai_kaiti_threshold
+            args.file,
+            args.output_dir,
+            args.style_mapping,
+            output_stem=args.output_stem,
+            no_footnote=args.no_footnote,
+            ai_kaiti=args.ai_kaiti,
+            ai_kaiti_threshold=args.ai_kaiti_threshold,
+            fonts_json_path=args.fonts_json,
+            preserve_inline_formatting=args.preserve_inline_formatting,
+            strip_front_matter=args.strip_front_matter,
+            inline_style_mapping=parsed_inline_mapping,
+            template_style_names=template_style_names,
         )
     else:
         # v2.1 修正：避免使用 subprocess 啟動不存在於 _MEIPASS 的 process_ocr.py

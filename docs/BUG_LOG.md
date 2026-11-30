@@ -735,3 +735,34 @@ ADR-016（物理行縫合採核心基線垂直包絡、兩階段聚類、水平�
 
 
 
+
+---
+
+## BUG-018 — `POST /api/pod/2_compile_blueprint` 因 PDF 含 XML 非法控制字元 (`\x07`) 觸發 500 Internal Server Error
+
+### Bug Description
+
+執行 POD Studio `POST /api/pod/2_compile_blueprint`（工作區 `pod_d4123cf4f522`）時，向量 PDF 完成 `[DocProfile]` 標題索引後拋出 `500 Internal Server Error`，伺服器終端僅顯示 HTTP 500 行而無例外堆疊追蹤，`Book_raw_ast.json` 已寫出但 `Book_raw.docx` 未更新、`book_blueprint.json` 未產生。
+
+### Status
+
+CLOSED
+
+### Root Cause
+
+1. **運行中之 uvicorn 服務未重啟以載入 `3300957`**：服務記憶體仍執行舊版 `book_layout_extractor.py`（`[DocProfile]` 僅檢出 38 筆標題，而非新版 80 筆），使參考文獻段落中的 PDF 控制字元 `\x07`（BEL，共 8 筆如 `［1］\x07刘晓娟...`）進入 `Book_raw_ast.json`。
+2. **POD DOCX 寫入邊界缺乏 XML 1.0 控制字元淨化防線**：`src/pod_studio/pod_service.py`（`extract_raw_from_pdf` 向量與 legacy 路徑、`extract_raw_from_markdown`、表格升級 `add_run`）與 `src/pod_studio/docx_writer.py`（`_add_formatted_runs`）直接將字串傳入 `python-docx` / `lxml`，遇任何 XML 1.0 非法字元（`[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]`）即拋出 `ValueError: All strings must be XML compatible`。
+3. **路由異常吞沒堆疊**：`src/web/routers/pod_router.py` 捕捉 `extract_raw_from_pdf` 例外並轉為 `HTTPException(500)` 前未呼叫 `logger.exception(...)`，導致後端終端無錯誤詳情。
+
+### Decision Gate
+
+No new design decision is required.
+沿用既定 OpenXML 輸出邊界淨化慣例（與 `formula_exporter.py`、`table_reconstructor.py` 一致），不變更任何 API 契約或模組責任。
+
+### Resolution
+
+- `src/pod_studio/pod_service.py`：新增 `_XML_ILLEGAL_CHAR_RE` 與 `_sanitize_xml_text()`，於 `extract_raw_from_pdf`（向量與 legacy 路徑）、`extract_raw_from_markdown` 及 `_upgrade_flattened_tables_and_split_headings_in_docx` 的 `python-docx` 寫入點全面淨化 XML 非法控制字元。
+- `src/pod_studio/docx_writer.py`：於 `DocxSerializer._add_formatted_runs()` 補上 XML 1.0 非法控制字元淨化。
+- `src/web/routers/pod_router.py`：於 `pod_1_extract_raw`、`pod_2_compile_blueprint`、`pod_vlm_continuation` 轉拋 500 前加入 `logger.exception(...)`。
+- `tests/test_pod_xml_sanitization.py`：新增 4 項定向單元測試驗證 `\x07`/`\x00`/`\x7f`/`\ufffe` 等字元在各寫入路徑皆不崩潰。
+- 驗證：`tests/test_pod_xml_sanitization.py` 與關聯 POD 測試 `51 passed, 2 skipped`；`pyright` 嚴格閘門 `0 errors`；`compileall` 與 `generate_ts_contracts.py --check` 通過；全套非 `heavy` 回歸測試僅 1 項無關本機模型雜湊預存失敗（`test_version_json_hash_matches_local_pdf_extract_mfd_onnx`）。

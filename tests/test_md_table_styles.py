@@ -53,6 +53,8 @@ class TestMdTableStyles(unittest.TestCase):
 
         # 驗證表格樣式為 Table Grid (表格格線)
         if os.path.exists(template_path):
+            self.assertIsNotNone(tbl.style)
+            assert tbl.style is not None
             self.assertEqual(tbl.style.name, "Table Grid")
             self.assertEqual(tbl.style.style_id, "afe")
         else:
@@ -62,6 +64,7 @@ class TestMdTableStyles(unittest.TestCase):
         for row in tbl.rows:
             for cell in row.cells:
                 for p in cell.paragraphs:
+                    assert p.style is not None
                     self.assertEqual(p.style.name, "Normal")
                     pPr = p._p.pPr
                     if pPr is not None:
@@ -94,6 +97,7 @@ class TestMdTableStyles(unittest.TestCase):
         for row in tbl.rows:
             for cell in row.cells:
                 for p in cell.paragraphs:
+                    assert p.style is not None
                     self.assertEqual(p.style.name, "Normal")
                     pPr = p._p.pPr
                     if pPr is not None:
@@ -103,7 +107,9 @@ class TestMdTableStyles(unittest.TestCase):
     def test_width_normalization_tbl_header_and_cant_split(self):
         """
         Narrow <=72-col Markdown tables (which Pandoc initially emits as w:type='auto')
-        must be normalized to 100% page width (5000 pct), with tblHeader on row 0 and cantSplit on all rows.
+        must be normalized to 100% page width (5000 pct), with tblHeader disabled by default
+        (Q5/A10), header bolding preserved, and cantSplit kept on all rows.
+        Also verifies explicit repeat_table_header=True enables tblHeader on row 0 only.
         """
         from docx.oxml.ns import qn
 
@@ -136,6 +142,27 @@ class TestMdTableStyles(unittest.TestCase):
         trs = tbl._tbl.findall(qn("w:tr"))
         self.assertEqual(len(trs), 3)
         for r_idx, tr in enumerate(trs):
+            trPr = tr.find(qn("w:trPr"))
+            self.assertIsNotNone(trPr)
+            self.assertIsNotNone(trPr.find(qn("w:cantSplit")))
+            self.assertIsNone(trPr.find(qn("w:tblHeader")))
+            if r_idx == 0:
+                header_runs = list(tr.iter(qn("w:r")))
+                self.assertTrue(any(r.find(qn("w:rPr")) is not None and r.find(qn("w:rPr")).find(qn("w:b")) is not None for r in header_runs))
+
+        # Explicit repeat_table_header=True opt-in restores <w:tblHeader/> on header row 0 only
+        docx_repeat_path = os.path.join(self.temp_dir, "test_narrow_table_repeat.docx")
+        pypandoc.convert_text(
+            md_content,
+            "docx",
+            format="gfm",
+            outputfile=docx_repeat_path,
+            extra_args=[f"--reference-doc={template_path}"] if os.path.exists(template_path) else [],
+        )
+        apply_table_styles_to_docx(docx_repeat_path, repeat_table_header=True)
+        doc_rep = docx.Document(docx_repeat_path)
+        trs_rep = doc_rep.tables[0]._tbl.findall(qn("w:tr"))
+        for r_idx, tr in enumerate(trs_rep):
             trPr = tr.find(qn("w:trPr"))
             self.assertIsNotNone(trPr)
             self.assertIsNotNone(trPr.find(qn("w:cantSplit")))
@@ -226,13 +253,12 @@ class TestMdTableStyles(unittest.TestCase):
         self.assertFalse(any(p.text.strip() in ("续表", "續表") for p in reloaded.paragraphs))
         self.assertGreaterEqual(len(reloaded.sections), 2)
 
-        # Check tblW, tblHeader (ONLY on row 0), cantSplit on coalesced table
+        # Check tblW, zero tblHeader by default (A10/Q5), cantSplit on coalesced table
         tblW = merged_tbl._tbl.tblPr.find(qn("w:tblW"))
         self.assertEqual(tblW.get(qn("w:w")), "5000")
         self.assertEqual(tblW.get(qn("w:type")), "pct")
         trs = merged_tbl._tbl.findall(qn("w:tr"))
-        self.assertIsNotNone(trs[0].find(qn("w:trPr")).find(qn("w:tblHeader")))
-        self.assertTrue(all(tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None for tr in trs[1:]))
+        self.assertTrue(all(tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None for tr in trs))
         self.assertTrue(all(tr.find(qn("w:trPr")).find(qn("w:cantSplit")) is not None for tr in trs))
 
     def test_pandoc_mixed_auto_and_pct_tables_coalesce_with_proportional_grid(self):

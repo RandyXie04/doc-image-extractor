@@ -37,6 +37,16 @@ except ImportError:
         extract_book_vector_ast = None
 
 
+_XML_ILLEGAL_CHAR_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffe\uffff]")
+
+
+def _sanitize_xml_text(text: str) -> str:
+    """Strips XML 1.0 illegal control characters (e.g. \\x07 BEL) before python-docx serialization."""
+    if not text:
+        return ""
+    return _XML_ILLEGAL_CHAR_RE.sub("", text)
+
+
 def extract_raw_from_pdf(
     pdf_path: str | Path,
     session_dir: str | Path,
@@ -111,17 +121,18 @@ def extract_raw_from_pdf(
         raw_docx_path = s_dir / "Book_raw.docx"
         doc_out = docx.Document()
         for sec in sections:
-            if sec.title != "__PREAMBLE__":
+            sec_title = _sanitize_xml_text(sec.title)
+            if sec_title != "__PREAMBLE__":
                 h_style = f"Heading {min(sec.level, 3)}"
-                doc_out.add_paragraph(sec.title, style=h_style)
+                doc_out.add_paragraph(sec_title, style=h_style)
             for p in sec.paragraphs:
-                p_txt = p.raw_text.strip()
+                p_txt = _sanitize_xml_text(p.raw_text).strip()
                 if not p_txt:
                     continue
                 m_h = re.match(r'^(#+)\s+(.+)$', p_txt)
                 if m_h:
                     h_txt = m_h.group(2).strip()
-                    if sec.title != "__PREAMBLE__" and h_txt == sec.title:
+                    if sec_title != "__PREAMBLE__" and h_txt == sec_title:
                         continue
                     h_lvl = min(len(m_h.group(1)), 3)
                     doc_out.add_paragraph(h_txt, style=f"Heading {h_lvl}")
@@ -229,11 +240,14 @@ def extract_raw_from_pdf(
         raw_docx_path = s_dir / "Book_raw.docx"
         doc_out = docx.Document()
         for sec in sections:
-            if sec.title != "__PREAMBLE__":
+            sec_title = _sanitize_xml_text(sec.title)
+            if sec_title != "__PREAMBLE__":
                 h_style = f"Heading {min(sec.level, 3)}"
-                doc_out.add_paragraph(sec.title, style=h_style)
+                doc_out.add_paragraph(sec_title, style=h_style)
             for p in sec.paragraphs:
-                doc_out.add_paragraph(p.raw_text)
+                p_txt = _sanitize_xml_text(p.raw_text)
+                if p_txt:
+                    doc_out.add_paragraph(p_txt)
         doc_out.save(str(raw_docx_path))
 
         return sections, ast_path, raw_docx_path
@@ -280,10 +294,13 @@ def extract_raw_from_markdown(
     raw_docx_path = s_dir / "Book_raw.docx"
     doc_out = docx.Document()
     for sec in sections:
-        if sec.title != "__PREAMBLE__":
-            doc_out.add_paragraph(sec.title, style=f"Heading {min(sec.level, 3)}")
+        sec_title = _sanitize_xml_text(sec.title)
+        if sec_title != "__PREAMBLE__":
+            doc_out.add_paragraph(sec_title, style=f"Heading {min(sec.level, 3)}")
         for p in sec.paragraphs:
-            doc_out.add_paragraph(p.raw_text)
+            p_txt = _sanitize_xml_text(p.raw_text)
+            if p_txt:
+                doc_out.add_paragraph(p_txt)
     doc_out.save(str(raw_docx_path))
 
     return sections, ast_path, raw_docx_path
@@ -362,6 +379,120 @@ def compile_blueprint_from_seed(
     return blueprint
 
 
+_BUILTIN_STYLE_ALIASES: Dict[str, List[str]] = {
+    "Table Grid": ["Table Grid", "表格格線", "TableGrid"],
+    "Normal": ["Normal", "內文", "標準"],
+    "Heading 1": ["Heading 1", "標題 1", "Heading1"],
+    "Heading 2": ["Heading 2", "標題 2", "Heading2"],
+    "Heading 3": ["Heading 3", "標題 3", "Heading3"],
+}
+
+_TBL_NUM_EXPR = r'(?:附?表)\s*([A-Za-z]?\d+(?:\s*[-_.−－‐–—]\s*\d+)*)'
+_TBL_CAPTION_START_RE = re.compile(rf'^{_TBL_NUM_EXPR}')
+_TBL_BODY_REF_RE = re.compile(
+    rf'^{_TBL_NUM_EXPR}\s*(?:示|显示|顯示|结果|結果|表明|可见|可見|列出|汇总|匯總|给出|給出|为|為|中)'
+)
+_TBL_REMNANT_STOP_REF_RE = re.compile(
+    rf'^(?:{_TBL_NUM_EXPR}\s*(?:示|显示|顯示|结果|結果|表明|可见|可見)|(?:由|从|從|见|見|如)\s*{_TBL_NUM_EXPR})'
+)
+_TBL_NEXT_CAPTION_RE = re.compile(rf'^{_TBL_NUM_EXPR}[\s\u3000]')
+
+_CIRCLED_NUM_SPLIT_RE = re.compile(r'(?<=[^\n])\s*(?=[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])')
+
+
+def _norm_table_id(raw_num: str) -> str:
+    """Normalizes chapter-table identifiers (e.g. '13 - 1', '8−1') to canonical '表13-1'."""
+    cleaned = re.sub(r'\s*[-_.−－‐–—]\s*', '-', raw_num.strip())
+    cleaned = re.sub(r'\s+', '', cleaned)
+    return f"表{cleaned}"
+
+
+def _extract_table_caption_id(text: str) -> str:
+    """Extracts canonical table ID from a caption line; rejects body reference sentences."""
+    s = text.strip()
+    if not s or s.endswith("。") or s.endswith("；"):
+        return ""
+    m = _TBL_CAPTION_START_RE.match(s)
+    if not m:
+        return ""
+    if _TBL_BODY_REF_RE.match(s):
+        return ""
+    return _norm_table_id(m.group(1))
+
+
+def _resolve_doc_style(
+    doc: Any,
+    style_name: str,
+    fallback_aliases: Optional[List[str]] = None,
+) -> Any:
+    """Deterministic Word style resolver supporting built-in aliases; raises RuntimeError if missing."""
+    candidates: List[str] = [style_name]
+    for alias in _BUILTIN_STYLE_ALIASES.get(style_name, []):
+        if alias not in candidates:
+            candidates.append(alias)
+    if fallback_aliases:
+        for alias in fallback_aliases:
+            if alias not in candidates:
+                candidates.append(alias)
+
+    available_by_name = {s.name: s for s in doc.styles if getattr(s, "name", None)}
+    available_by_id = {s.style_id: s for s in doc.styles if getattr(s, "style_id", None)}
+    for cand in candidates:
+        if cand in available_by_name:
+            return available_by_name[cand]
+        if cand in available_by_id:
+            return available_by_id[cand]
+
+    raise RuntimeError(
+        f"Required Word style '{style_name}' (aliases checked: {candidates}) not found in document styles.xml."
+    )
+
+
+def _is_heading_style_name(style_name: str) -> bool:
+    low = (style_name or "").strip().lower()
+    return low.startswith("heading") or low.startswith("標題")
+
+
+def _has_demote_to_normal_rule(blueprint: BookBlueprint, text: str) -> bool:
+    meta = blueprint.metadata or {}
+    if meta.get("demote_to_normal"):
+        return True
+    for rule in blueprint.style_rules or []:
+        if rule.action == "demote_to_normal" or rule.rule_id == "demote_to_normal":
+            if not rule.trigger_regex:
+                return True
+            if re.search(rule.trigger_regex, text):
+                return True
+    return False
+
+
+def _split_circled_numbers_in_docx(seed_doc: Any, last_modified_idx: int) -> int:
+    """Splits inline circled-number sequences (①..⑳) into separate paragraphs in-place after last_modified_idx."""
+    split_count = 0
+    for idx, p_obj in enumerate(list(seed_doc.paragraphs)):
+        if idx <= last_modified_idx:
+            continue
+        if ExemplarLearner.is_pure_image_paragraph(p_obj):
+            continue
+        raw_txt = p_obj.text
+        if not raw_txt or not raw_txt.strip() or ExemplarLearner.is_pure_boundary_tag(raw_txt):
+            continue
+        parts = [seg.strip() for seg in _CIRCLED_NUM_SPLIT_RE.split(raw_txt) if seg.strip()]
+        if len(parts) <= 1:
+            continue
+        p_style = p_obj.style
+        p_obj.text = parts[0]
+        anchor_el = p_obj._p
+        for seg in parts[1:]:
+            new_p = seed_doc.add_paragraph(seg)
+            if p_style is not None:
+                new_p.style = p_style
+            anchor_el.addnext(new_p._p)
+            anchor_el = new_p._p
+        split_count += len(parts) - 1
+    return split_count
+
+
 _DOCX_TRAILING_HEADING_RE = re.compile(
     r'^(.+[。！？；）\)”’])\s+'
     r'(\d+(?:\.\d+){0,2}[\s\u3000]+[\u4e00-\u9fff]{2,20}|'
@@ -427,8 +558,10 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
             pdf_book_ast = extract_book_vector_ast(resolved_pdf, enable_footnotes=False)
             if pdf_book_ast and pdf_book_ast.sections:
                 table_source_sections = pdf_book_ast.sections
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RuntimeError(
+                f"PDF table AST extraction failed for '{resolved_pdf}': {exc}"
+            ) from exc
 
     flat_ast_paras_with_sec: List[Tuple[SectionUnit, ParagraphUnit]] = [
         (sec, p) for sec in table_source_sections for p in sec.paragraphs
@@ -442,17 +575,27 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
                 continue
             table_id = ""
             caption_text = ""
-            for back_k in range(idx - 1, max(-1, idx - 4), -1):
-                cand_txt = flat_ast_paras_with_sec[back_k][1].raw_text.strip()
-                m_cap = re.match(r'^表\s*(\d+)', cand_txt)
-                if m_cap and not re.match(r'^表\s*\d+\s*(?:示|显示|结果|表明|可见)', cand_txt):
-                    table_id = f"表{m_cap.group(1)}"
-                    caption_text = cand_txt
-                    break
+            ast_caption = (
+                getattr(p_ast, "caption_text", "")
+                or (sec_obj.metadata or {}).get("table_captions", {}).get(p_ast.para_id, "")
+            ).strip()
+            if ast_caption:
+                cid = _extract_table_caption_id(ast_caption)
+                if cid:
+                    table_id = cid
+                    caption_text = ast_caption
+            if not table_id:
+                for back_k in range(idx - 1, max(-1, idx - 4), -1):
+                    cand_txt = flat_ast_paras_with_sec[back_k][1].raw_text.strip()
+                    cid = _extract_table_caption_id(cand_txt)
+                    if cid:
+                        table_id = cid
+                        caption_text = cand_txt
+                        break
             if not table_id and sec_obj.title:
-                m_sec_cap = re.match(r'^表\s*(\d+)', sec_obj.title.strip())
-                if m_sec_cap:
-                    table_id = f"表{m_sec_cap.group(1)}"
+                cid = _extract_table_caption_id(sec_obj.title)
+                if cid:
+                    table_id = cid
                     caption_text = sec_obj.title.strip()
             cell_corpus = "".join(
                 re.sub(r'\s+', '', c)
@@ -469,17 +612,18 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
 
     upgraded_tables_count = 0
     if reconstructed_tables:
+        table_grid_style = _resolve_doc_style(seed_doc, "Table Grid")
+        normal_style = _resolve_doc_style(seed_doc, "Normal")
         paras_list = list(seed_doc.paragraphs)
         i = max(0, last_modified_idx + 1)
         while i < len(paras_list):
             cap_p = paras_list[i]
             cap_txt = ExemplarLearner.strip_boundary_tags(cap_p.text).strip()
-            m_cap = re.match(r'^表\s*(\d+)', cap_txt)
-            if not m_cap or re.match(r'^表\s*\d+\s*(?:示|显示|结果|表明|可见)', cap_txt):
+            cand_table_id = _extract_table_caption_id(cap_txt)
+            if not cand_table_id:
                 i += 1
                 continue
 
-            cand_table_id = f"表{m_cap.group(1)}"
             matched_entry = None
             for entry in reconstructed_tables:
                 if not entry["used"] and entry["table_id"] == cand_table_id:
@@ -509,8 +653,8 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
                     continue
                 if (
                     re.match(r'^注[：:]', rem_txt)
-                    or re.match(r'^(?:表\s*\d+\s*(?:示|显示|结果|表明|可见)|由表\s*\d+|从表\s*\d+|见表\s*\d+)', rem_txt)
-                    or re.match(r'^表\s*\d+[\s\u3000]', rem_txt)
+                    or _TBL_REMNANT_STOP_REF_RE.match(rem_txt)
+                    or _TBL_NEXT_CAPTION_RE.match(rem_txt)
                     or rem_txt.endswith("。")
                     or rem_txt.endswith("；")
                     or ExemplarLearner.is_pure_boundary_tag(rem_p.text)
@@ -538,22 +682,16 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
             num_cols = len(headers)
             num_rows = 1 + len(rows)
             table = seed_doc.add_table(rows=num_rows, cols=num_cols)
-            try:
-                table.style = "Table Grid"
-            except Exception:
-                pass
+            table.style = table_grid_style
             table.alignment = WD_TABLE_ALIGNMENT.CENTER
 
             for col_idx, h_text in enumerate(headers):
                 cell = table.cell(0, col_idx)
                 cell.text = ""
                 p_cell = cell.paragraphs[0]
-                try:
-                    p_cell.style = "Normal"
-                except Exception:
-                    pass
+                p_cell.style = normal_style
                 p_cell.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                run = p_cell.add_run(h_text)
+                run = p_cell.add_run(_sanitize_xml_text(h_text))
                 run.bold = True
 
             for row_idx, r_data in enumerate(rows, start=1):
@@ -562,12 +700,9 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
                     cell = table.cell(row_idx, col_idx)
                     cell.text = ""
                     p_cell = cell.paragraphs[0]
-                    try:
-                        p_cell.style = "Normal"
-                    except Exception:
-                        pass
+                    p_cell.style = normal_style
                     p_cell.alignment = WD_ALIGN_PARAGRAPH.CENTER if col_idx > 0 else WD_ALIGN_PARAGRAPH.LEFT
-                    p_cell.add_run(val)
+                    p_cell.add_run(_sanitize_xml_text(val))
 
             cap_p._p.addnext(table._tbl)
             for rem_p in remnants_to_remove:
@@ -602,17 +737,69 @@ def _upgrade_flattened_tables_and_split_headings_in_docx(
             h_key = "H3" if is_sub else "H2"
             fallback_h_style = "Heading 3" if is_sub else "Heading 2"
             target_h_style = (blueprint.heading_hierarchy or {}).get(h_key, fallback_h_style)
-            try:
-                new_h_p.style = target_h_style
-            except Exception:
-                try:
-                    new_h_p.style = fallback_h_style
-                except Exception:
-                    pass
+            new_h_p.style = _resolve_doc_style(
+                seed_doc,
+                target_h_style,
+                fallback_aliases=_BUILTIN_STYLE_ALIASES.get(fallback_h_style, [fallback_h_style]),
+            )
             p_obj._p.addnext(new_h_p._p)
             split_headings_count += 1
 
     return upgraded_tables_count, split_headings_count
+
+
+def _merge_validation_reports(
+    ast_report: ValidationReport,
+    docx_report: ValidationReport,
+) -> ValidationReport:
+    """Merges AST-level checks (badges, numbering, per-section audits) with final DOCX DOM checks."""
+    merged_violations = list(ast_report.violations)
+    existing_keys = {
+        (v.section_id, v.check_type, v.severity, v.message)
+        for v in merged_violations
+    }
+    for v in docx_report.violations:
+        key = (v.section_id, v.check_type, v.severity, v.message)
+        if key not in existing_keys:
+            merged_violations.append(v)
+            existing_keys.add(key)
+
+    merged_audits = list(ast_report.section_audits)
+    extra_red = 0
+    extra_yellow = 0
+    extra_failed = 0
+    strict = ast_report.strict_mode or docx_report.strict_mode
+    for item in docx_report.section_audits:
+        tl = str(item.get("traffic_light", "green")).lower()
+        has_issues = tl in ("red", "yellow") or bool(item.get("violations"))
+        if has_issues or not merged_audits:
+            merged_audits.append(item)
+            if tl == "red":
+                extra_red += 1
+                extra_failed += 1
+            elif tl == "yellow":
+                extra_yellow += 1
+                if strict:
+                    extra_failed += 1
+
+    if not docx_report.is_valid and extra_failed == 0 and ast_report.failed_sections == 0:
+        extra_failed = max(1, docx_report.failed_sections)
+        extra_red = max(1, docx_report.red_count)
+
+    total_sections = ast_report.total_sections or docx_report.total_sections
+    failed_sections = ast_report.failed_sections + extra_failed
+    passed_sections = max(0, total_sections - failed_sections)
+    return ValidationReport(
+        total_sections=total_sections,
+        passed_sections=passed_sections,
+        failed_sections=failed_sections,
+        green_count=ast_report.green_count if ast_report.section_audits else docx_report.green_count,
+        yellow_count=ast_report.yellow_count + extra_yellow,
+        red_count=ast_report.red_count + extra_red,
+        violations=merged_violations,
+        section_audits=merged_audits,
+        strict_mode=strict,
+    )
 
 
 def propagate_and_validate_session(
@@ -626,16 +813,34 @@ def propagate_and_validate_session(
     max_sections: Optional[int] = None,
     manual_boundary_anchor: Optional[str] = None,
     manual_boundary_idx: Optional[int] = None,
-) -> Tuple[Path, ValidationReport, BookBlueprint]:
+) -> Tuple[Optional[Path], ValidationReport, BookBlueprint]:
     """
     Executes batch AST propagation across all sections, runs visual fallback if needed,
-    and runs PODIntegrityValidator. Outputs Book_POD_Final.docx and audit_report.json.
+    and runs PODIntegrityValidator. Outputs Book_POD_Final.docx only when validation passes,
+    and always writes audit_report.json.
 
     engine_mode:
-        - "rule_first": High-speed 0-token state machine + targeted VLM badge fallback.
+        - "rule_first": High-speed 0-token deterministic state machine.
+        - "hybrid_ai": Deterministic rules + LLM classification + VLM visual badge fallback.
         - "vlm_continuation": End-to-end multimodal visual infilling (Gemini / Ollama).
     """
+    if engine_mode not in ("rule_first", "hybrid_ai", "vlm_continuation"):
+        raise ValueError(f"Unsupported engine_mode: '{engine_mode}'. Expected rule_first, hybrid_ai, or vlm_continuation.")
+
     s_dir = Path(session_dir)
+
+    # Clear stale deliverables and staging files before executing
+    for stale_name in (
+        "Book_POD_Final.docx",
+        "Book_POD_Final.md",
+        "Book_VLM_Continued.docx",
+        "Book_VLM_Continued.md",
+        "_staging_pod_final.docx",
+        "_staging_pod_final.md",
+        "_baseline_pre_diffusion.docx",
+    ):
+        (s_dir / stale_name).unlink(missing_ok=True)
+
     ast_path = s_dir / "Book_raw_ast.json"
     if not ast_path.exists():
         raise FileNotFoundError(f"Missing {ast_path} in session workspace.")
@@ -750,14 +955,14 @@ def propagate_and_validate_session(
         engine = PropagationEngine(blueprint)
         processed_sections = engine.process_all(sections)
 
-        # Step B: Visual Fallback Repair (if PDF provided and sections miss required badges)
-        if resolved_pdf and blueprint.mandatory_section_badges:
+        # Step B: Visual Fallback Repair (ONLY in hybrid_ai mode when PDF & mandatory badges exist)
+        if engine_mode == "hybrid_ai" and resolved_pdf and blueprint.mandatory_section_badges:
             for sec in processed_sections:
                 if sec.title == "__PREAMBLE__":
                     continue
                 existing_badges = set(re.findall(r'【([^】]+)】|\[([^\]]+)\]', sec.effective_content))
-                flattened = {b[0] or b[1] for b in existing_badges}
-                missing = [b for b in blueprint.mandatory_section_badges if b not in flattened]
+                flattened = {b[0] or b[1] for b in existing_badges if (b[0] or b[1]) != "缺字"}
+                missing = [b for b in blueprint.mandatory_section_badges if b != "缺字" and b not in flattened]
                 if missing and sec.paragraphs:
                     first_p = sec.paragraphs[0]
                     if first_p.page_num > 0:
@@ -772,10 +977,15 @@ def propagate_and_validate_session(
                                 missing_badges=missing,
                                 model=model,
                             )
-                            if not repaired_md.startswith("<!--"):
-                                sec.processed_content = repaired_md
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            raise RuntimeError(
+                                f"VLM visual fallback repair failed for section '{sec.title}': {exc}"
+                            ) from exc
+                        if repaired_md.startswith("<!--"):
+                            raise RuntimeError(
+                                f"VLM visual fallback repair returned error marker for section '{sec.title}': {repaired_md}"
+                            )
+                        sec.set_markdown_override(repaired_md)
 
     # ── Step B2: Automatic Completion & Refinement of Subsequent Unmodified Paragraphs in Seed DOCX ──
     seed_docx_candidates = [
@@ -784,20 +994,37 @@ def propagate_and_validate_session(
     if blueprint.metadata and blueprint.metadata.get("seed_docx_path"):
         seed_docx_candidates.append(Path(blueprint.metadata["seed_docx_path"]))
     for f in s_dir.glob("*.docx"):
-        if f.name not in ("Book_raw.docx", "Book_POD_Final.docx", "template.docx"):
+        if f.name not in (
+            "Book_raw.docx",
+            "Book_POD_Final.docx",
+            "Book_VLM_Continued.docx",
+            "_staging_pod_final.docx",
+            "template.docx",
+        ):
             seed_docx_candidates.append(f)
 
-    seed_docx_path = None
+    seed_docx_path: Optional[Path] = None
     for cand in seed_docx_candidates:
         if cand and Path(cand).exists() and Path(cand).suffix.lower() == ".docx":
             seed_docx_path = Path(cand)
             break
 
+    staging_docx_path = s_dir / "_staging_pod_final.docx"
+    staging_md_path = s_dir / "_staging_pod_final.md"
+    baseline_snapshot_path = s_dir / "_baseline_pre_diffusion.docx"
     final_docx_path = s_dir / "Book_POD_Final.docx"
+    final_md_path = s_dir / "Book_POD_Final.md"
+    last_modified_idx: Optional[int] = None
+    validation_seed_path: Optional[Path] = seed_docx_path
 
     if engine_mode != "vlm_continuation":
         if seed_docx_path:
             seed_doc = docx.Document(str(seed_docx_path))
+
+            # Merge template styles into seed_doc BEFORE upgrading tables or applying styles
+            if template_docx_path and Path(template_docx_path).exists():
+                DocxSerializer.merge_styles_from_template(seed_doc, Path(template_docx_path))
+
             last_modified_idx = int(blueprint.metadata.get("seed_last_modified_idx", 0)) if blueprint.metadata else 0
 
             if effective_idx is not None and int(effective_idx) >= 0:
@@ -843,6 +1070,20 @@ def propagate_and_validate_session(
                 blueprint.metadata["upgraded_tables_count"] = upgraded_tbls
                 blueprint.metadata["split_headings_count"] = split_hdgs
 
+            # Snapshot post-upgrade / pre-diffusion baseline so validate_final_docx compares back zone
+            # against upgraded table cells while preserving untouched front zone (0..last_modified_idx).
+            if upgraded_tbls > 0 or split_hdgs > 0:
+                seed_doc.save(str(baseline_snapshot_path))
+                validation_seed_path = baseline_snapshot_path
+
+            # P10: In-place circled-number splitting when split_circled_num_rule is active
+            has_split_circled = any(
+                r.action == "split_circled_num" or r.rule_id == "split_circled_num_rule"
+                for r in (blueprint.style_rules or [])
+            )
+            if has_split_circled:
+                _split_circled_numbers_in_docx(seed_doc, last_modified_idx)
+
             # Extract subsequent paragraphs that were unmodified by human editor
             subsequent_paras = [
                 (i, ExemplarLearner.strip_boundary_tags(p.text))
@@ -850,26 +1091,58 @@ def propagate_and_validate_session(
                 if i > last_modified_idx and ExemplarLearner.strip_boundary_tags(p.text)
             ]
 
-            # Hybrid deterministic + Gemini AI paragraph classification
+            # Classify paragraphs according to engine_mode ("rule_first" vs "hybrid_ai")
             classified_styles = engine.classify_paragraphs_hybrid(
                 subsequent_paras,
                 ai_client=ai_client,
                 model=model,
+                engine_mode=engine_mode,
             )
 
             # Apply target styles to subsequent paragraphs in seed_doc
             text_to_style: Dict[str, str] = {}
             for p_idx, target_style in classified_styles.items():
-                if target_style and target_style != "Normal":
-                    p_obj = seed_doc.paragraphs[p_idx]
-                    try:
-                        p_obj.style = target_style
-                    except Exception:
-                        pass
-                    text_to_style[ExemplarLearner.strip_boundary_tags(p_obj.text)] = target_style
+                p_obj = seed_doc.paragraphs[p_idx]
+                p_txt = ExemplarLearner.strip_boundary_tags(p_obj.text).strip()
+                cur_style_name = p_obj.style.name if (p_obj.style and p_obj.style.name) else ""
 
-            # Strip any temporary in-document boundary marker tags before saving final output
+                if target_style and target_style != "Normal":
+                    resolved_style = _resolve_doc_style(seed_doc, target_style)
+                    p_obj.style = resolved_style
+                    text_to_style[p_txt] = resolved_style.name
+                elif target_style == "Normal" and _is_heading_style_name(cur_style_name):
+                    # P12: Demote Heading -> Normal ONLY when explicit demote_to_normal rule exists
+                    # or paragraph violates heading invariants (len > 55 or ends with '。').
+                    if (
+                        _has_demote_to_normal_rule(blueprint, p_txt)
+                        or len(p_txt) > 55
+                        or p_txt.endswith("。")
+                    ):
+                        resolved_normal = _resolve_doc_style(seed_doc, "Normal")
+                        p_obj.style = resolved_normal
+                        text_to_style[p_txt] = resolved_normal.name
+
+            # P12: Pure-image paragraph style diffusion (never touch p.text to preserve <w:drawing>)
+            img_style_name = (blueprint.metadata or {}).get("image_paragraph_style")
+            resolved_img_style = _resolve_doc_style(seed_doc, img_style_name) if img_style_name else None
+            resolved_normal_for_img = None
+            for i, p_obj in enumerate(seed_doc.paragraphs):
+                if i <= last_modified_idx:
+                    continue
+                if ExemplarLearner.is_pure_image_paragraph(p_obj):
+                    if resolved_img_style is not None:
+                        p_obj.style = resolved_img_style
+                    else:
+                        cur_s = p_obj.style.name if (p_obj.style and p_obj.style.name) else ""
+                        if _is_heading_style_name(cur_s):
+                            if resolved_normal_for_img is None:
+                                resolved_normal_for_img = _resolve_doc_style(seed_doc, "Normal")
+                            p_obj.style = resolved_normal_for_img
+
+            # Strip any temporary in-document boundary marker tags before saving staging output
             for p_obj in list(seed_doc.paragraphs):
+                if ExemplarLearner.is_pure_image_paragraph(p_obj):
+                    continue
                 if ExemplarLearner.is_pure_boundary_tag(p_obj.text):
                     p_el = p_obj._element
                     if p_el.getparent() is not None:
@@ -877,8 +1150,13 @@ def propagate_and_validate_session(
                 elif any(tag in p_obj.text for tag in ExemplarLearner.BOUNDARY_TAGS):
                     p_obj.text = ExemplarLearner.strip_boundary_tags(p_obj.text)
 
-            # Direct perfection of the same .docx as final output
-            seed_doc.save(str(final_docx_path))
+            # Save candidate output to staging file before gatekeeper verification
+            seed_doc.save(str(staging_docx_path))
+            try:
+                from src.scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+            except ImportError:
+                from scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+            apply_punctuation_rules_to_docx(staging_docx_path)
 
             # Synchronize AST processed_sections for Markdown & Validator
             for sec in processed_sections:
@@ -895,37 +1173,55 @@ def propagate_and_validate_session(
                 sec.raw_content = ExemplarLearner.strip_boundary_tags(sec.raw_content)
                 sec.processed_content = ExemplarLearner.strip_boundary_tags(sec.effective_content)
         else:
-            # Fallback to synthesizing new document from processed sections via unified DocxSerializer
+            # Synthesize new document from processed sections via unified DocxSerializer
             DocxSerializer.render_sections_to_docx(
                 sections=processed_sections,
-                output_docx_path=final_docx_path,
+                output_docx_path=staging_docx_path,
                 template_docx_path=template_docx_path,
                 base_dir=s_dir,
             )
     else:
-        # VLM Continuation mode: render full continued sections to Book_POD_Final.docx
+        # VLM Continuation mode: render full continued sections to staging docx
         DocxSerializer.render_sections_to_docx(
             sections=processed_sections,
-            output_docx_path=final_docx_path,
+            output_docx_path=staging_docx_path,
             template_docx_path=template_docx_path,
             base_dir=s_dir,
         )
 
-    # Step C: Defensive Verification Gatekeeper
+    # Write candidate Markdown to staging file
+    full_md_content = "\n\n".join(sec.effective_content for sec in processed_sections)
+    staging_md_path.write_text(full_md_content, encoding="utf-8")
+
+    # Step C: Pre-Delivery Gatekeeper Verification (AST badges/numbering + Final DOCX DOM/styles)
     validator = PodValidator(
         blueprint=blueprint,
         template_docx_path=template_docx_path,
     )
-    report = validator.validate_all(processed_sections)
+    try:
+        ast_report = validator.validate_all(processed_sections)
+        docx_report = validator.validate_final_docx(
+            staging_docx_path,
+            sections,
+            seed_docx_path=validation_seed_path if engine_mode != "vlm_continuation" else None,
+            last_modified_idx=last_modified_idx if engine_mode != "vlm_continuation" else None,
+        )
+        report = _merge_validation_reports(ast_report, docx_report)
+    finally:
+        baseline_snapshot_path.unlink(missing_ok=True)
 
-    # Save audit_report.json
+    # Always write audit_report.json regardless of pass/fail
     audit_path = s_dir / "audit_report.json"
     with open(audit_path, "w", encoding="utf-8") as f:
         json.dump(report.to_dict(), f, ensure_ascii=False, indent=2)
 
-    # Automated layout architecture mode: Export Book_POD_Final.md
-    final_md_path = s_dir / "Book_POD_Final.md"
-    full_md_content = "\n\n".join(sec.effective_content for sec in processed_sections)
-    final_md_path.write_text(full_md_content, encoding="utf-8")
+    # Atomic promotion ONLY when gatekeeper passes
+    if report.is_valid:
+        os.replace(str(staging_docx_path), str(final_docx_path))
+        os.replace(str(staging_md_path), str(final_md_path))
+        return final_docx_path, report, blueprint
 
-    return final_docx_path, report, blueprint
+    # Blocked delivery: delete staging artifacts and return None
+    staging_docx_path.unlink(missing_ok=True)
+    staging_md_path.unlink(missing_ok=True)
+    return None, report, blueprint

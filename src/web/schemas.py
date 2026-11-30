@@ -61,22 +61,34 @@ class PodAuditSummary(StrictApiSchema):
     violations_count: int = Field(..., ge=0)
 
 
+class PodSectionAuditItem(StrictApiSchema):
+    section_id: str
+    title: str
+    traffic_light: Literal["green", "yellow", "red"]
+    status: Literal["GREEN", "YELLOW", "RED"]
+    char_count: int = Field(..., ge=0)
+    raw_char_count: int = Field(..., ge=0)
+    paragraph_count: int = Field(..., ge=0)
+    violations: List[Dict[str, Any]] = Field(default_factory=list)
+    message: str = ""
+
+
 class PodPropagateResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
+    status: Literal["success", "blocked"] = "success"
     session_id: str
-    engine_mode: Literal["rule_first", "vlm_continuation"]
+    engine_mode: Literal["rule_first", "hybrid_ai", "vlm_continuation"]
     is_valid: bool
-    final_docx_name: str
+    final_docx_name: Optional[str] = None
     audit_summary: PodAuditSummary
     audit_report: Dict[str, Any]
 
 
 class PodVlmContinuationResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
+    status: Literal["success", "blocked"] = "success"
     session_id: str
     result: Dict[str, Any]
-    download_docx_url: str
-    download_md_url: str
+    download_docx_url: Optional[str] = None
+    download_md_url: Optional[str] = None
     audit_report_url: str
 
 
@@ -84,6 +96,16 @@ class RuleFirstPropagationPayload(StrictApiSchema):
     """Discriminated union branch for Rule-First deterministic propagation."""
     engine_mode: Literal["rule_first"] = "rule_first"
     session_id: str
+    blueprint_json: Optional[str] = None
+    manual_boundary_anchor: Optional[str] = None
+    manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
+
+
+class HybridAiPropagationPayload(StrictApiSchema):
+    """Discriminated union branch for Hybrid-AI propagation (rule + LLM/VLM)."""
+    engine_mode: Literal["hybrid_ai"] = "hybrid_ai"
+    session_id: str
+    model: str = "qwen3.5:4b"
     blueprint_json: Optional[str] = None
     manual_boundary_anchor: Optional[str] = None
     manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
@@ -101,7 +123,11 @@ class VlmContinuationPropagationPayload(StrictApiSchema):
 
 
 PropagationPayload = Annotated[
-    Union[RuleFirstPropagationPayload, VlmContinuationPropagationPayload],
+    Union[
+        RuleFirstPropagationPayload,
+        HybridAiPropagationPayload,
+        VlmContinuationPropagationPayload,
+    ],
     Field(discriminator="engine_mode"),
 ]
 
@@ -151,11 +177,33 @@ class FontInfoItem(StrictApiSchema):
     ai_layout_reason: Optional[str] = None
 
 
+class DocxCharacterStyleItem(StrictApiSchema):
+    style_id: str
+    name: str
+    is_italic: bool = False
+    vert_align: Optional[str] = None
+
+
+class InlineFormatItem(StrictApiSchema):
+    category: Literal["inline_superscript", "inline_subscript", "inline_italic"]
+    label: str
+    occurrence_count: int = Field(default=0, ge=0)
+    page_count: int = Field(default=0, ge=0)
+    sample_texts: List[str] = Field(default_factory=list)
+    font_names: List[str] = Field(default_factory=list)
+    suggested_style_id: Optional[str] = None
+    suggested_style_name: Optional[str] = None
+    current_target: str = "direct"
+
+
 class FontScanResponse(StrictApiSchema):
     fonts: List[FontInfoItem]
     docx_styles: List[str] = Field(default_factory=list)
     docx_style_profiles: List[Dict[str, Any]] = Field(default_factory=list)
     default_roles: List[str] = Field(default_factory=list)
+    docx_character_styles: List[DocxCharacterStyleItem] = Field(default_factory=list)
+    inline_formats: List[InlineFormatItem] = Field(default_factory=list)
+    inline_style_mapping: Dict[str, str] = Field(default_factory=dict)
 
 
 class FontMappingEntry(StrictApiSchema):
@@ -165,8 +213,10 @@ class FontMappingEntry(StrictApiSchema):
 
 
 class FontMappingSaveRequest(StrictApiSchema):
+    file_id: Optional[str] = None
     mapping: Dict[str, FontMappingEntry] = Field(default_factory=dict)
     remove_keys: List[str] = Field(default_factory=list)
+    inline_style_mapping: Optional[Dict[str, Any]] = None
 
 
 class FontMappingSaveResponse(StrictApiSchema):
@@ -194,6 +244,9 @@ class QueueTasksResponse(StrictApiSchema):
 
 class MarkdownRebuildRequest(StrictApiSchema):
     content: str
+    repeat_table_header: bool = False
+    file_id: Optional[str] = None
+    style_mapping: Optional[Dict[str, Any]] = None
 
 
 class MarkdownRebuildResponse(StrictApiSchema):

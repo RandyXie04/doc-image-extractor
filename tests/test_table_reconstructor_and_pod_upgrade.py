@@ -288,12 +288,18 @@ class TestThreeLineTableAndHeadingFixes:
         final_docx_path = PATHS.output_dir / "pod_workspaces" / session_id / "Book_POD_Final.docx"
         assert final_docx_path.exists()
 
+        from docx.oxml.ns import qn
+
         final_doc = docx.Document(str(final_docx_path))
-        # 1. Must contain 1 upgraded Word table (7 rows x 5 cols) with Table Grid style
+        # 1. Must contain 1 upgraded Word table (7 rows x 5 cols) with Table Grid style and zero tblHeader (A10/Q5)
         assert len(final_doc.tables) == 1
         tbl = final_doc.tables[0]
         assert len(tbl.rows) == 7
         assert len(tbl.columns) == 5
+        assert all(
+            tr.find(qn("w:trPr")) is None or tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None
+            for tr in tbl._tbl.findall(qn("w:tr"))
+        )
         header_cells = [c.text.strip() for c in tbl.rows[0].cells]
         assert header_cells == ["组别", "例数", "时间", "ESR（mm/h）", "CRP（mg/L）"]
         row1_cells = [c.text.strip() for c in tbl.rows[1].cells]

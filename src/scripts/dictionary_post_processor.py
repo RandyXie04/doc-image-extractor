@@ -1,13 +1,14 @@
 import re
+from typing import Optional
 
 _HEADING_RE = re.compile(r'^(#{1,3})\s+(.+)$')
 _CUSTOM_STYLE_SUFFIX_RE = re.compile(r'\s*\{custom-style=".*?"\}$')
 _SENTENCE_PUNCT_RE = re.compile(r'[。，；？！""\'\'：:、]')
 _STRUCTURAL_HEADING_RE = re.compile(r'^(第[一二三四五六七八九十百]+[章篇]|目\s*录|附\s*录|索\s*引|后\s*记|前\s*言)$')
-_CITATION_MARKER_RE = re.compile(r'^([〔\[【]|"[^"\n]*出处[^"\n]*"|《.*?》)')
+_CITATION_MARKER_RE = re.compile(r'^(?!【缺字】)([〔\[【]|"[^"\n]*出处[^"\n]*"|《.*?》)')
 
 
-def postprocess_dictionary_markdown(md_text: str, style_mapping: dict = None) -> str:
+def postprocess_dictionary_markdown(md_text: str, style_mapping: Optional[dict] = None) -> str:
     """
     Semantic post-processing for Dictionary OCR markdown.
     1. Converts false H1/H2 headings (caused by bold terms) into bold text **Term**.

@@ -56,3 +56,4 @@ Before pushing a branch or opening a Pull Request, run **all four CI pillars** l
 - Never silently skip a CI pillar.
 - If a local binary is unavailable (e.g., `ruff` or `node`/`tsc` not installed on a workstation) or a pre-existing baseline failure exists in untouched out-of-scope code, record it explicitly in your handoff / PR description and verify it passes in GitHub Actions `.github/workflows/ci.yml`.
 - See `docs/CI_AND_GIT_WORKFLOW.md` for full local commands, CI job definitions, and heavy-vs-CI test separation.
+- Domain terminology and architectural single source of truth: see root [GLOSSARY.md](../../GLOSSARY.md).

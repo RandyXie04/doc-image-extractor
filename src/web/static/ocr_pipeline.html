@@ -206,6 +206,12 @@
                                         <span class="check-title" style="font-size: 0.8rem;" title="避免正文圓圈數字被誤判為腳注">無腳注純內文</span>
                                     </label>
                                 </div>
+                                <div style="margin-top: 6px; display: flex; align-items: center;">
+                                    <label class="check" style="margin: 0; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;">
+                                        <input type="checkbox" name="repeat_table_header" id="repeatTableHeaderToggle" value="true" style="margin: 0;">
+                                        <span class="check-title" style="font-size: 0.8rem;" title="啟用後將對 Word 表格表頭寫入跨頁重複標題列標記">表格跨頁重複標題列</span>
+                                    </label>
+                                </div>
                                 <div id="pageRangeError" class="hint" style="color: var(--f2-color-danger); display: none; font-size: 0.75rem; margin-top: 4px;">起始頁不可大於結束頁。</div>
                             </fieldset>
 
@@ -385,6 +391,28 @@
                             </tr>
                         </tbody>
                     </table>
+
+                    <section id="inlineFormatSection" style="margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--f2-color-border-subtle);">
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 0.5rem;">
+                            <h3 style="font-size: 0.98rem; font-weight: 700; color: var(--f2-color-text-primary); margin: 0;">行內字元格式對應（斜體 / 上標 / 下標）</h3>
+                            <span class="hint" style="font-size: 0.78rem;">僅列出範本字元樣式（與段落樣式嚴格隔離）</span>
+                        </div>
+                        <table class="data-table" id="inlineFormatTable">
+                            <thead>
+                                <tr>
+                                    <th style="width: 22%;">行內格式類別</th>
+                                    <th style="width: 16%;">偵測次數</th>
+                                    <th style="width: 34%;">上下文範例</th>
+                                    <th style="width: 28%;">對應 Word 字元樣式</th>
+                                </tr>
+                            </thead>
+                            <tbody id="inlineFormatTableBody">
+                                <tr>
+                                    <td colspan="4" class="cell-empty">等待字體與行內格式掃描結果…</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </section>
                 </div>
                 <div class="modal-foot" style="margin-top: 1rem;">
                     <span class="modal-status" id="fontMappingSaveStatus"></span>
@@ -471,6 +499,7 @@
         const endPageInput = document.getElementById('endPageInput');
         const pageRangeError = document.getElementById('pageRangeError');
         const noFootnoteToggle = document.getElementById('noFootnoteToggle');
+        const repeatTableHeaderToggle = document.getElementById('repeatTableHeaderToggle');
         const engineSelect = document.getElementById('engineSelect');
 
         // Progress & Pipeline
@@ -779,11 +808,14 @@
             h1: '',
             h2: '',
             h3: '',
+            h4: '',
             body: '',
             image_caption: '',
-            kaiti: ''
+            kaiti: '',
+            bold: ''
         };
         let _confirmedRoleStyleMap = { ...STYLE_ROLE_FALLBACK_DEFAULTS };
+        let _confirmedInlineStyleMap = {};
         let _fontData = [];
         let _gemmaSuggestions = {};
 
@@ -793,6 +825,7 @@
                 'h1': 'h1',
                 'h2': 'h2',
                 'h3': 'h3',
+                'h4': 'h4',
                 '正文': 'body',
                 '內文': 'body',
                 'body': 'body',
@@ -801,7 +834,10 @@
                 'caption': 'image_caption',
                 '楷體': 'kaiti',
                 '楷体': 'kaiti',
-                'kaiti': 'kaiti'
+                'kaiti': 'kaiti',
+                '標粗': 'bold',
+                '标粗': 'bold',
+                'bold': 'bold'
             };
             Object.values(mappingObj || {}).forEach(entry => {
                 if (!entry || !entry.docx_style) return;
@@ -858,6 +894,7 @@
                 if (res.ok) {
                     templateUploadStatus.textContent = data.message || '範本上傳成功';
                     _confirmedRoleStyleMap = { ...STYLE_ROLE_FALLBACK_DEFAULTS };
+                    _confirmedInlineStyleMap = {};
                     _gemmaSuggestions = {};
                     restoreSubmitBtnPrimary();
                     toolbox.notify('Word 範本已更新', 'success');
@@ -913,6 +950,7 @@
             activeStem = null;
             currentStageIdx = 0;
             _confirmedRoleStyleMap = { ...STYLE_ROLE_FALLBACK_DEFAULTS };
+            _confirmedInlineStyleMap = {};
             _gemmaSuggestions = {};
             _fontData = [];
             if (pipelineFeedbackPanel) pipelineFeedbackPanel.style.display = 'none';
@@ -1046,6 +1084,7 @@
         startPageInput.oninput = restoreSubmitBtnPrimary;
         endPageInput.oninput = restoreSubmitBtnPrimary;
         if (noFootnoteToggle) noFootnoteToggle.onchange = restoreSubmitBtnPrimary;
+        if (repeatTableHeaderToggle) repeatTableHeaderToggle.onchange = restoreSubmitBtnPrimary;
         if (engineSelect) engineSelect.onchange = restoreSubmitBtnPrimary;
 
         // ══════════════════════════════════════════════════════
@@ -1158,16 +1197,23 @@
                 formData.append('file', currentFile);
             }
 
-            const { h1, h2, h3, body, image_caption, kaiti } = _confirmedRoleStyleMap;
-            if (h1 || h2 || h3 || body || image_caption || kaiti) {
-                formData.append('style_mapping', JSON.stringify({
+            const { h1, h2, h3, h4, body, image_caption, kaiti, bold } = _confirmedRoleStyleMap;
+            const hasInlineMapping = _confirmedInlineStyleMap && Object.keys(_confirmedInlineStyleMap).length > 0;
+            if (h1 || h2 || h3 || h4 || body || image_caption || kaiti || bold || hasInlineMapping) {
+                const styleMapPayload = {
                     h1,
                     h2,
                     h3,
+                    h4,
                     body,
                     image_caption,
-                    kaiti
-                }));
+                    kaiti,
+                    bold
+                };
+                if (hasInlineMapping) {
+                    styleMapPayload.inline_style_mapping = { ..._confirmedInlineStyleMap };
+                }
+                formData.append('style_mapping', JSON.stringify(styleMapPayload));
             }
 
             formData.append('engine', engineSelect?.value || 'auto');
@@ -1178,6 +1224,7 @@
             formData.append('start_page', startPageInput?.value || 0);
             formData.append('end_page', endPageInput?.value || 0);
             formData.append('no_footnote', noFootnoteToggle?.checked || false);
+            formData.append('repeat_table_header', repeatTableHeaderToggle?.checked ? 'true' : 'false');
 
             try {
                 const response = await fetch('/api/upload_and_run_ocr', { method: 'POST', body: formData });
@@ -1472,7 +1519,7 @@
             let count = 0;
 
             currentMdLines.forEach((line, index) => {
-                const match = line.match(/^(#{1,3})\s+(.*)$/);
+                const match = line.match(/^(#{1,4})\s+(.*)$/);
                 if (match) {
                     count++;
                     const level = match[1].length;
@@ -1487,17 +1534,18 @@
 
                     const select = document.createElement('select');
                     select.className = 'input';
-                    select.style.width = '120px';
+                    select.style.width = '128px';
                     select.style.flexShrink = '0';
                     select.innerHTML = `
                         <option value="0">一般內文</option>
                         <option value="1" ${level === 1 ? 'selected' : ''}>H1 一級標題</option>
                         <option value="2" ${level === 2 ? 'selected' : ''}>H2 二級標題</option>
                         <option value="3" ${level === 3 ? 'selected' : ''}>H3 三級標題</option>
+                        <option value="4" ${level === 4 ? 'selected' : ''}>H4 四級標題</option>
                     `;
                     select.onchange = (e) => {
                         const newLevel = parseInt(e.target.value, 10);
-                        const cleanText = line.replace(/^(#{1,3})\s+/, '');
+                        const cleanText = line.replace(/^(#{1,4})\s+/, '');
                         if (newLevel > 0) {
                             currentMdLines[index] = '#'.repeat(newLevel) + ' ' + cleanText;
                         } else {
@@ -1517,7 +1565,7 @@
             });
 
             if (count === 0) {
-                outlineList.innerHTML = '<span class="hint">未偵測到任何 H1~H3 標題，全篇可能皆判定為一般段落。</span>';
+                outlineList.innerHTML = '<span class="hint">未偵測到任何 H1~H4 標題，全篇可能皆判定為一般段落。</span>';
             }
         }
 
@@ -1527,10 +1575,20 @@
             saveOutlineBtn.disabled = true;
 
             try {
+                const { h1, h2, h3, h4, body, image_caption, kaiti, bold } = _confirmedRoleStyleMap;
+                const styleMappingPayload = { h1, h2, h3, h4, body, image_caption, kaiti, bold };
+                if (_confirmedInlineStyleMap && Object.keys(_confirmedInlineStyleMap).length > 0) {
+                    styleMappingPayload.inline_style_mapping = { ..._confirmedInlineStyleMap };
+                }
                 const res = await fetch(`/api/update_and_rebuild_docx/${activeStem}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ content: currentMdLines.join('\n') })
+                    body: JSON.stringify({
+                        content: currentMdLines.join('\n'),
+                        repeat_table_header: Boolean(repeatTableHeaderToggle?.checked),
+                        file_id: currentFileId || null,
+                        style_mapping: styleMappingPayload
+                    })
                 });
                 const data = await res.json();
                 if (res.ok) {
@@ -1558,6 +1616,7 @@
         // ══════════════════════════════════════════════════════
         const fontModalOverlay = document.getElementById('fontModalOverlay');
         const fontTableBody = document.getElementById('fontTableBody');
+        const inlineFormatTableBody = document.getElementById('inlineFormatTableBody');
         const fontModalConfirmBtn = document.getElementById('fontModalConfirmBtn');
         const fontModalCancelBtn = document.getElementById('fontModalCancelBtn');
         const fontMappingSaveStatus = document.getElementById('fontMappingSaveStatus');
@@ -1566,7 +1625,10 @@
 
         let _docxStyleList = [];
         let _docxStyleProfiles = [];
-        let _defaultRoles = ['H1', 'H2', 'H3', '圖說', '楷體', '正文', '忽略'];
+        let _docxCharacterStyles = [];
+        let _inlineFormats = [];
+        let _inlineStyleMapping = {};
+        let _defaultRoles = ['H1', 'H2', 'H3', 'H4', '圖說', '楷體', '正文', '忽略'];
 
         analyzeFontsBtn.addEventListener('click', async () => {
             if (!currentFileId) {
@@ -1574,6 +1636,9 @@
                 return;
             }
             fontTableBody.innerHTML = '<tr><td colspan="5" class="cell-empty">正在掃描字體，請稍候…</td></tr>';
+            if (inlineFormatTableBody) {
+                inlineFormatTableBody.innerHTML = '<tr><td colspan="4" class="cell-empty">正在掃描行內字元格式，請稍候…</td></tr>';
+            }
             fontModalOverlay.classList.add('open');
             fontMappingSaveStatus.textContent = '';
             _gemmaSuggestions = {};
@@ -1600,7 +1665,13 @@
                 _fontData = data.fonts || [];
                 _docxStyleList = data.docx_styles || [];
                 _docxStyleProfiles = data.docx_style_profiles || [];
+                _docxCharacterStyles = data.docx_character_styles || [];
+                _inlineFormats = data.inline_formats || [];
+                _inlineStyleMapping = data.inline_style_mapping || {};
                 _defaultRoles = data.default_roles || _defaultRoles;
+                if (Object.keys(_inlineStyleMapping).length > 0) {
+                    _confirmedInlineStyleMap = { ..._inlineStyleMapping };
+                }
                 const initialMap = {};
                 _fontData.forEach(f => {
                     if (f.current_docx_style || (f.current_role && f.current_role !== 'auto')) {
@@ -1609,8 +1680,12 @@
                 });
                 syncConfirmedRoleStylesFromFontMapping(initialMap);
                 renderFontTable(_fontData, _docxStyleList, _defaultRoles, _gemmaSuggestions);
+                renderInlineFormatTable(_inlineFormats, _docxCharacterStyles, _inlineStyleMapping);
             } catch (e) {
                 fontTableBody.innerHTML = `<tr><td colspan="5" class="cell-empty" style="color:var(--danger)">字體掃描失敗：${toolbox.escape(e.message)}</td></tr>`;
+                if (inlineFormatTableBody) {
+                    inlineFormatTableBody.innerHTML = `<tr><td colspan="4" class="cell-empty" style="color:var(--danger)">行內字元格式掃描失敗：${toolbox.escape(e.message)}</td></tr>`;
+                }
             }
         });
 
@@ -1765,6 +1840,91 @@
             fontTableBody.innerHTML = rows.join('');
         }
 
+        function buildInlineCharStyleOptions(charStyles, selectedTarget) {
+            const styles = Array.isArray(charStyles) ? charStyles : [];
+            const rawTarget = String(selectedTarget || 'direct').trim();
+            let resolvedTarget = rawTarget;
+            if (rawTarget !== 'direct' && rawTarget !== 'ignore') {
+                const matched = styles.find(cs => cs && (cs.style_id === rawTarget || cs.name === rawTarget));
+                resolvedTarget = matched ? matched.style_id : 'direct';
+            }
+            const opts = [
+                `<option value="direct"${resolvedTarget === 'direct' ? ' selected' : ''}>僅直接格式</option>`,
+                `<option value="ignore"${resolvedTarget === 'ignore' ? ' selected' : ''}>忽略不處理</option>`
+            ];
+            if (styles.length > 0) {
+                opts.push('<optgroup label="Word 範本字元樣式">');
+                for (const cs of styles) {
+                    if (!cs || !cs.style_id) continue;
+                    const sel = (resolvedTarget === cs.style_id) ? ' selected' : '';
+                    const labelName = cs.name || cs.style_id;
+                    opts.push(`<option value="${toolbox.escape(cs.style_id)}"${sel}>${toolbox.escape(labelName)}</option>`);
+                }
+                opts.push('</optgroup>');
+            }
+            return opts.join('');
+        }
+
+        function renderInlineFormatTable(inlineFormats, charStyles, inlineStyleMapping = {}) {
+            if (!inlineFormatTableBody) return;
+            const canonicalDefs = [
+                { category: 'inline_superscript', label: '行內上標 (Sup)' },
+                { category: 'inline_subscript', label: '行內下標 (Sub)' },
+                { category: 'inline_italic', label: '行內斜體 (Italic)' }
+            ];
+            const byCategory = new Map();
+            (Array.isArray(inlineFormats) ? inlineFormats : []).forEach(item => {
+                if (item && item.category) {
+                    byCategory.set(item.category, item);
+                }
+            });
+
+            const orderedRows = [];
+            canonicalDefs.forEach(def => {
+                const item = byCategory.get(def.category) || {
+                    category: def.category,
+                    label: def.label,
+                    occurrence_count: 0,
+                    page_count: 0,
+                    sample_texts: [],
+                    suggested_style_id: null,
+                    current_target: inlineStyleMapping[def.category] || 'direct'
+                };
+                orderedRows.push({
+                    category: def.category,
+                    label: item.label || def.label,
+                    occurrence_count: item.occurrence_count || 0,
+                    page_count: item.page_count || 0,
+                    sample_texts: Array.isArray(item.sample_texts) ? item.sample_texts : [],
+                    selectedTarget: inlineStyleMapping[def.category] || item.current_target || item.suggested_style_id || 'direct'
+                });
+            });
+
+            const htmlRows = orderedRows.map(row => {
+                const samples = row.sample_texts.slice(0, 3).join(' / ');
+                const sampleCell = samples
+                    ? toolbox.escape(samples)
+                    : '<span class="hint" style="font-size:0.74rem;">未偵測到行內片段（可預先指定規則）</span>';
+                const opts = buildInlineCharStyleOptions(charStyles, row.selectedTarget);
+                return `<tr>
+                    <td>
+                        <div style="font-weight:600;">${toolbox.escape(row.label)}</div>
+                        <div class="hint" style="font-size:0.74rem;"><code>${toolbox.escape(row.category)}</code></div>
+                    </td>
+                    <td style="font-size:0.78rem;">
+                        <div>出現 <strong>${toolbox.escape(row.occurrence_count)}</strong> 次 / ${toolbox.escape(row.page_count)} 頁</div>
+                    </td>
+                    <td class="cell-sample">${sampleCell}</td>
+                    <td>
+                        <select class="input inline-format-select" data-inline-category="${toolbox.escape(row.category)}">
+                            ${opts}
+                        </select>
+                    </td>
+                </tr>`;
+            });
+            inlineFormatTableBody.innerHTML = htmlRows.join('');
+        }
+
         fontModalCancelBtn.onclick = () => fontModalOverlay.classList.remove('open');
         fontModalOverlay.onclick = (e) => {
             if (e.target === fontModalOverlay) fontModalOverlay.classList.remove('open');
@@ -1772,8 +1932,10 @@
 
         fontModalConfirmBtn.onclick = async () => {
             const selects = fontTableBody.querySelectorAll('.font-role-select');
+            const inlineSelects = inlineFormatTableBody ? inlineFormatTableBody.querySelectorAll('.inline-format-select') : [];
             const mapping = {};
             const removeKeys = [];
+            const inlineStyleMapping = {};
 
             selects.forEach(sel => {
                 const fontName = sel.dataset.fontName;
@@ -1791,11 +1953,14 @@
                         if (prof && prof.outline_level === 1) role = 'H1';
                         else if (prof && prof.outline_level === 2) role = 'H2';
                         else if (prof && prof.outline_level === 3) role = 'H3';
+                        else if (prof && prof.outline_level === 4) role = 'H4';
                         else if (/標題\s*1|heading\s*1/i.test(docxStyle)) role = 'H1';
                         else if (/標題\s*2|heading\s*2/i.test(docxStyle)) role = 'H2';
                         else if (/標題\s*3|heading\s*3/i.test(docxStyle)) role = 'H3';
+                        else if (/標題\s*4|heading\s*4/i.test(docxStyle)) role = 'H4';
                         else if (/圖說|图说|caption/i.test(docxStyle)) role = '圖說';
                         else if (/楷|kai/i.test(docxStyle)) role = '楷體';
+                        else if (/標粗|标粗|bold/i.test(docxStyle)) role = '標粗';
                         else if (/正文|內文|normal|body/i.test(docxStyle)) role = '正文';
                         else {
                             const fItem = (_fontData || []).find(f => f && f.name === fontName);
@@ -1806,7 +1971,14 @@
                 }
             });
 
-            if (!selects.length) {
+            inlineSelects.forEach(sel => {
+                const cat = sel.dataset.inlineCategory;
+                if (cat && sel.value) {
+                    inlineStyleMapping[cat] = sel.value;
+                }
+            });
+
+            if (!selects.length && !inlineSelects.length) {
                 fontMappingSaveStatus.textContent = '未偵測到任何字體，無法儲存。';
                 return;
             }
@@ -1818,11 +1990,18 @@
                 const resp = await fetch('/api/save_font_mapping', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mapping, remove_keys: removeKeys })
+                    body: JSON.stringify({
+                        file_id: currentFileId || null,
+                        mapping,
+                        remove_keys: removeKeys,
+                        inline_style_mapping: inlineStyleMapping
+                    })
                 });
                 const result = await resp.json();
                 if (resp.ok) {
                     syncConfirmedRoleStylesFromFontMapping(mapping);
+                    _confirmedInlineStyleMap = { ...inlineStyleMapping };
+                    _inlineStyleMapping = { ...inlineStyleMapping };
                     restoreSubmitBtnPrimary();
                     fontMappingSaveStatus.textContent = `${result.message || '儲存成功'}，整稿時將自動套用。`;
                     toolbox.notify('字體樣式對應已儲存', 'success');

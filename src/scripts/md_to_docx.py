@@ -4,7 +4,8 @@ import html as _html_mod
 import re
 import sys
 import argparse
-from typing import List, Optional, Sequence, Tuple
+import zipfile
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 if hasattr(sys.stdout, "reconfigure"):
     getattr(sys.stdout, "reconfigure")(encoding='utf-8')
 from pathlib import Path
@@ -14,6 +15,7 @@ import pypandoc
 # Configure pypandoc to use the bundled pandoc.exe if available
 try:
     from src.utils.path_helper import get_bundled_pandoc, get_data_dir, get_config_dir, get_template_path, resolve_active_template_path
+    from src.utils.safe_xml import fromstring as safe_xml_fromstring
 except ImportError:
     import sys
     from pathlib import Path
@@ -21,6 +23,7 @@ except ImportError:
     if str(_fallback_root) not in sys.path:
         sys.path.insert(0, str(_fallback_root))
     from src.utils.path_helper import get_bundled_pandoc, get_data_dir, get_config_dir, get_template_path, resolve_active_template_path
+    from src.utils.safe_xml import fromstring as safe_xml_fromstring
 
 bundled_pandoc = get_bundled_pandoc()
 if bundled_pandoc.exists():
@@ -323,6 +326,19 @@ def _coalesce_adjacent_docx_tables(doc, qn) -> int:
                 for tr in prev_trs
                 if any(_row_cells_norm(tr))
             }
+            def _row_is_all_bold(tr_el) -> bool:
+                has_text = False
+                for r_el in tr_el.iter(qn('w:r')):
+                    txt = "".join(t.text or "" for t in r_el.findall(qn('w:t'))).strip()
+                    if not txt:
+                        continue
+                    has_text = True
+                    rPr = r_el.find(qn('w:rPr'))
+                    b_el = rPr.find(qn('w:b')) if rPr is not None else None
+                    if b_el is None or b_el.get(qn('w:val')) in ("0", "false", "off"):
+                        return False
+                return has_text
+
             if headers_match:
                 if (
                     prev_hdr_cnt > 1
@@ -333,6 +349,14 @@ def _coalesce_adjacent_docx_tables(doc, qn) -> int:
                     strip_cnt = prev_hdr_cnt
                 else:
                     strip_cnt = max(1, curr_hdr_cnt)
+                    # If both tables share additional identical all-bold header rows (e.g. pure-colspan 2-row <thead>), strip them too
+                    while (
+                        strip_cnt < min(len(prev_trs), len(curr_trs))
+                        and _row_cells_norm(prev_trs[strip_cnt]) == _row_cells_norm(curr_trs[strip_cnt])
+                        and _row_is_all_bold(prev_trs[strip_cnt])
+                        and _row_is_all_bold(curr_trs[strip_cnt])
+                    ):
+                        strip_cnt += 1
                 candidate_trs = curr_trs[min(strip_cnt, len(curr_trs)):]
             elif curr_is_placeholder:
                 candidate_trs = curr_trs[min(max(1, curr_hdr_cnt), len(curr_trs)):]
@@ -424,7 +448,87 @@ def protect_inline_scripts_for_pandoc(md_content: str) -> str:
     return _INLINE_SCRIPT_HTML_RE.sub(_repl, md_content)
 
 
-def _append_html_inline_runs(p_el, cell_html: str, OxmlElement, qn, bold: bool = False) -> None:
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf\U00020000-\U0002ceaf]")
+
+
+def _resolve_doc_style_by_type(
+    doc: Any,
+    candidates: Sequence[str],
+    expected_type: int,
+) -> Optional[Any]:
+    """Resolve a style from doc.styles by exact or case-insensitive name or style_id."""
+    valid_styles = [s for s in doc.styles if getattr(s, "type", None) == expected_type]
+    for cand in candidates:
+        c = str(cand or "").strip()
+        if not c:
+            continue
+        for s in valid_styles:
+            if getattr(s, "name", None) == c or getattr(s, "style_id", None) == c:
+                return s
+        c_low = c.lower()
+        for s in valid_styles:
+            sname = (getattr(s, "name", None) or "").lower()
+            sid = (getattr(s, "style_id", None) or "").lower()
+            if sname == c_low or sid == c_low:
+                return s
+    return None
+
+
+def _resolve_inline_style_target(
+    inline_style_mapping: Optional[Dict[str, Any]],
+    key: str,
+    doc: Any,
+    default_names: Sequence[str],
+) -> Tuple[str, Optional[str]]:
+    """
+    Resolve an inline formatting target ('inline_superscript', 'inline_subscript', 'inline_italic')
+    to ('style', real_style_id), ('direct', None), or ('ignore', None).
+    """
+    from docx.enum.style import WD_STYLE_TYPE
+
+    mapping = inline_style_mapping or {}
+    raw_val = mapping.get(key)
+    if isinstance(raw_val, dict):
+        mode = str(raw_val.get("mode") or "").strip().lower()
+        if mode in ("direct", "ignore"):
+            return mode, None
+        raw_val = raw_val.get("style_id") or raw_val.get("style_name") or raw_val.get("name") or ""
+
+    if isinstance(raw_val, str):
+        sval = raw_val.strip()
+        low = sval.lower()
+        if low in ("direct", "ignore"):
+            return low, None
+        if sval:
+            matched = _resolve_doc_style_by_type(doc, [sval], WD_STYLE_TYPE.CHARACTER)
+            if matched is not None and matched.style_id:
+                return "style", str(matched.style_id)
+            return "direct", None
+
+    default_matched = _resolve_doc_style_by_type(doc, default_names, WD_STYLE_TYPE.CHARACTER)
+    if default_matched is not None and default_matched.style_id:
+        return "style", str(default_matched.style_id)
+    return "direct", None
+
+
+def _set_rpr_style_id(rPr: Any, style_id: str, OxmlElement: Any, qn: Any) -> None:
+    existing_rs = rPr.find(qn('w:rStyle'))
+    if existing_rs is not None:
+        existing_rs.set(qn('w:val'), style_id)
+        return
+    rs = OxmlElement('w:rStyle')
+    rs.set(qn('w:val'), style_id)
+    rPr.insert(0, rs)
+
+
+def _append_html_inline_runs(
+    p_el,
+    cell_html: str,
+    OxmlElement,
+    qn,
+    bold: bool = False,
+    inline_targets: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+) -> None:
     """Parse lightweight inline HTML (<sup>, <sub>, <b>/<strong>, <i>/<em>, <br>) into OOXML <w:r> nodes."""
     token_re = re.compile(r"(<(?:/)?(?:sup|sub|b|strong|i|em|br)\b[^>]*>)", re.I)
     parts = token_re.split(cell_html or "")
@@ -432,6 +536,10 @@ def _append_html_inline_runs(p_el, cell_html: str, OxmlElement, qn, bold: bool =
     sub_depth = 0
     b_depth = 1 if bold else 0
     i_depth = 0
+    targets = inline_targets or {}
+    sup_mode, sup_sid = targets.get("sup", ("direct", None))
+    sub_mode, sub_sid = targets.get("sub", ("direct", None))
+    ita_mode, ita_sid = targets.get("italic", ("direct", None))
 
     for part in parts:
         if not part:
@@ -474,22 +582,40 @@ def _append_html_inline_runs(p_el, cell_html: str, OxmlElement, qn, bold: bool =
         r_el = OxmlElement('w:r')
         rPr = OxmlElement('w:rPr')
         has_rpr = False
+        chosen_rstyle: Optional[str] = None
+        if sup_depth > 0:
+            if sup_mode == "style" and sup_sid:
+                chosen_rstyle = sup_sid
+            else:
+                va = OxmlElement('w:vertAlign')
+                va.set(qn('w:val'), 'superscript')
+                rPr.append(va)
+            has_rpr = True
+        elif sub_depth > 0:
+            if sub_mode == "style" and sub_sid:
+                chosen_rstyle = sub_sid
+            else:
+                va = OxmlElement('w:vertAlign')
+                va.set(qn('w:val'), 'subscript')
+                rPr.append(va)
+            has_rpr = True
         if b_depth > 0:
             rPr.append(OxmlElement('w:b'))
             has_rpr = True
         if i_depth > 0:
-            rPr.append(OxmlElement('w:i'))
+            if (
+                chosen_rstyle is None
+                and ita_mode == "style"
+                and ita_sid
+                and not _CJK_CHAR_RE.search(plain)
+                and re.search(r"[A-Za-z0-9]", plain)
+            ):
+                chosen_rstyle = ita_sid
+            else:
+                rPr.append(OxmlElement('w:i'))
             has_rpr = True
-        if sup_depth > 0:
-            va = OxmlElement('w:vertAlign')
-            va.set(qn('w:val'), 'superscript')
-            rPr.append(va)
-            has_rpr = True
-        elif sub_depth > 0:
-            va = OxmlElement('w:vertAlign')
-            va.set(qn('w:val'), 'subscript')
-            rPr.append(va)
-            has_rpr = True
+        if chosen_rstyle is not None:
+            _set_rpr_style_id(rPr, chosen_rstyle, OxmlElement, qn)
         if has_rpr:
             r_el.append(rPr)
         t_el = OxmlElement('w:t')
@@ -500,7 +626,15 @@ def _append_html_inline_runs(p_el, cell_html: str, OxmlElement, qn, bold: bool =
         p_el.append(r_el)
 
 
-def _build_ooxml_table_from_html(html_table: str, OxmlElement, qn):
+def _build_ooxml_table_from_html(
+    html_table: str,
+    OxmlElement,
+    qn,
+    *,
+    emit_tbl_header: bool = True,
+    table_style_id: str = 'TableGrid',
+    inline_targets: Optional[Dict[str, Tuple[str, Optional[str]]]] = None,
+):
     """Build a native OOXML <w:tbl> element from an HTML <table> preserving rowspan/colspan/sup/sub."""
     tr_match_objs = list(re.finditer(r"<tr\b[^>]*>(.*?)</tr>", html_table, flags=re.I | re.S))
     if not tr_match_objs:
@@ -573,7 +707,7 @@ def _build_ooxml_table_from_html(html_table: str, OxmlElement, qn):
     tbl_el = OxmlElement('w:tbl')
     tblPr = OxmlElement('w:tblPr')
     tblStyle = OxmlElement('w:tblStyle')
-    tblStyle.set(qn('w:val'), 'TableGrid')
+    tblStyle.set(qn('w:val'), table_style_id)
     tblPr.append(tblStyle)
     tblW = OxmlElement('w:tblW')
     tblW.set(qn('w:w'), '5000')
@@ -589,11 +723,11 @@ def _build_ooxml_table_from_html(html_table: str, OxmlElement, qn):
         tblGrid.append(gc)
     tbl_el.append(tblGrid)
 
-    # Emit <w:tr> rows with exact <w:gridSpan>, <w:vMerge>, and <w:tblHeader>
+    # Emit <w:tr> rows with exact <w:gridSpan>, <w:vMerge>, and optional <w:tblHeader>
     active_vspans: dict[int, Tuple[int, int]] = {}
     for (_, r_cells), is_hdr_row in zip(parsed_rows, header_row_flags):
         tr_el = OxmlElement('w:tr')
-        if is_hdr_row:
+        if emit_tbl_header and is_hdr_row:
             trPr = OxmlElement('w:trPr')
             trPr.append(OxmlElement('w:tblHeader'))
             tr_el.append(trPr)
@@ -634,7 +768,14 @@ def _build_ooxml_table_from_html(html_table: str, OxmlElement, qn):
             tc_el.append(tcPr)
 
             p_el = OxmlElement('w:p')
-            _append_html_inline_runs(p_el, inner_html, OxmlElement, qn, bold=(tag == 'th'))
+            _append_html_inline_runs(
+                p_el,
+                inner_html,
+                OxmlElement,
+                qn,
+                bold=(tag == 'th'),
+                inline_targets=inline_targets,
+            )
             tc_el.append(p_el)
             tr_el.append(tc_el)
             col += cspan
@@ -658,8 +799,14 @@ def _build_ooxml_table_from_html(html_table: str, OxmlElement, qn):
     return tbl_el
 
 
-def _expand_script_tokens_in_paragraph(p_el, OxmlElement, qn) -> bool:
-    """Expand ZZSUPHEX.../ZZSUBHEX... (and legacy ⟦SUP:...⟧/⟦SUB:...⟧) tokens into native OOXML vertAlign runs."""
+def _expand_script_tokens_in_paragraph(
+    p_el,
+    OxmlElement,
+    qn,
+    sup_target: Tuple[str, Optional[str]] = ("direct", None),
+    sub_target: Tuple[str, Optional[str]] = ("direct", None),
+) -> bool:
+    """Expand ZZSUPHEX.../ZZSUBHEX... (and legacy ⟦SUP:...⟧/⟦SUB:...⟧) tokens into native OOXML runs."""
     import copy
 
     full_txt = "".join(t.text or "" for t in p_el.iter(qn('w:t')))
@@ -742,9 +889,13 @@ def _expand_script_tokens_in_paragraph(p_el, OxmlElement, qn) -> bool:
             existing_va = srPr.find(qn('w:vertAlign'))
             if existing_va is not None:
                 srPr.remove(existing_va)
-            va = OxmlElement('w:vertAlign')
-            va.set(qn('w:val'), 'superscript' if kind == 'SUP' else 'subscript')
-            srPr.append(va)
+            target_mode, target_sid = sup_target if kind == 'SUP' else sub_target
+            if target_mode == "style" and target_sid:
+                _set_rpr_style_id(srPr, target_sid, OxmlElement, qn)
+            else:
+                va = OxmlElement('w:vertAlign')
+                va.set(qn('w:val'), 'superscript' if kind == 'SUP' else 'subscript')
+                srPr.append(va)
             sr.append(srPr)
             st = OxmlElement('w:t')
             if val[:1].isspace() or val[-1:].isspace():
@@ -780,16 +931,20 @@ def _expand_script_tokens_in_paragraph(p_el, OxmlElement, qn) -> bool:
 def inject_html_tables_and_scripts_into_docx(
     docx_path: str,
     html_tables: Sequence[str],
+    repeat_table_header: bool = False,
+    inline_style_mapping: Optional[Dict[str, Any]] = None,
+    _defer_tbl_header_strip: bool = False,
 ) -> None:
     """
     Replace HTML-table slot paragraphs in a Pandoc-generated DOCX with native OOXML
     <w:tbl> elements (preserving rowspan/colspan/sup/sub) and expand inline ⟦SUP/SUB⟧
-    script sentinel tokens into genuine Word vertAlign runs across body and tables.
+    script sentinel tokens into genuine Word vertAlign or character-style runs.
     """
     if not os.path.exists(docx_path):
         return
     try:
         import docx
+        from docx.enum.style import WD_STYLE_TYPE
         from docx.oxml import OxmlElement
         from docx.oxml.ns import qn
     except ImportError:
@@ -798,6 +953,23 @@ def inject_html_tables_and_scripts_into_docx(
     doc = docx.Document(docx_path)
     body = doc.element.body
     changed = False
+
+    sup_target = _resolve_inline_style_target(
+        inline_style_mapping, "inline_superscript", doc, ("上標 字元", "上标 字符")
+    )
+    sub_target = _resolve_inline_style_target(
+        inline_style_mapping, "inline_subscript", doc, ("下標 字元", "下标 字符")
+    )
+    italic_target = _resolve_inline_style_target(
+        inline_style_mapping, "inline_italic", doc, ("英文斜體", "英文斜体")
+    )
+    inline_targets = {"sup": sup_target, "sub": sub_target, "italic": italic_target}
+
+    grid_style = _resolve_doc_style_by_type(
+        doc, ('Table Grid', '表格格線', 'TableGrid'), WD_STYLE_TYPE.TABLE
+    )
+    table_style_id = str(grid_style.style_id) if (grid_style is not None and grid_style.style_id) else 'TableGrid'
+    emit_tbl_header = bool(repeat_table_header or _defer_tbl_header_strip)
 
     if html_tables:
         slot_re = re.compile(rf"^{_HTML_TABLE_SLOT_PREFIX}(\d+){_HTML_TABLE_SLOT_SUFFIX}$")
@@ -810,146 +982,430 @@ def inject_html_tables_and_scripts_into_docx(
                 continue
             slot_idx = int(m.group(1))
             if 0 <= slot_idx < len(html_tables):
-                tbl_el = _build_ooxml_table_from_html(html_tables[slot_idx], OxmlElement, qn)
+                tbl_el = _build_ooxml_table_from_html(
+                    html_tables[slot_idx],
+                    OxmlElement,
+                    qn,
+                    emit_tbl_header=emit_tbl_header,
+                    table_style_id=table_style_id,
+                    inline_targets=inline_targets,
+                )
                 if tbl_el is not None:
                     pos = list(body).index(el)
                     body.remove(el)
                     body.insert(pos, tbl_el)
                     changed = True
 
-    # Expand protected ⟦SUP:...⟧ / ⟦SUB:...⟧ script runs in all paragraphs (body + tables)
+    # Expand protected ZZSUPHEX/ZZSUBHEX and ⟦SUP:...⟧/⟦SUB:...⟧ script runs across body + tables
     for p_el in body.iter(qn('w:p')):
-        if _expand_script_tokens_in_paragraph(p_el, OxmlElement, qn):
+        if _expand_script_tokens_in_paragraph(
+            p_el,
+            OxmlElement,
+            qn,
+            sup_target=sup_target,
+            sub_target=sub_target,
+        ):
             changed = True
 
     if changed:
         doc.save(docx_path)
 
 
-def apply_table_styles_to_docx(docx_path: str) -> None:
+def _bold_table_header_rows(trs: Sequence[Any], header_end_idx: int, OxmlElement: Any, qn: Any) -> None:
+    """Ensure every non-empty text run in table header rows (0..header_end_idx) has <w:b/>."""
+    for r_idx in range(min(len(trs), header_end_idx + 1)):
+        for tc in trs[r_idx].findall(qn('w:tc')):
+            for p_el in tc.findall(qn('w:p')):
+                for r_el in p_el.iter(qn('w:r')):
+                    if not any((t.text or "").strip() for t in r_el.findall(qn('w:t'))):
+                        continue
+                    rPr = r_el.find(qn('w:rPr'))
+                    if rPr is None:
+                        rPr = OxmlElement('w:rPr')
+                        r_el.insert(0, rPr)
+                    for b_tag in ('w:b', 'w:bCs'):
+                        for old_b in list(rPr.findall(qn(b_tag))):
+                            val = old_b.get(qn('w:val'))
+                            if val in ("0", "false", "off"):
+                                rPr.remove(old_b)
+                    if rPr.find(qn('w:b')) is None:
+                        insert_idx = 0
+                        for child in rPr:
+                            if child.tag in (qn('w:rStyle'), qn('w:rFonts')):
+                                insert_idx += 1
+                            else:
+                                break
+                        rPr.insert(insert_idx, OxmlElement('w:b'))
+
+
+def apply_table_styles_to_docx(docx_path: str, repeat_table_header: bool = False) -> None:
     """
     修改表格製作樣式：
     1. 合併僅相隔空段或「續表」的跨頁相容表格（移除重複表頭）
     2. 表格樣式設為「表格格線」 (Table Grid)，寬度正規化為 100% 頁寬 (5000 pct)
-    3. 首列設定跨頁重複標題 (<w:tblHeader/>)，所有列設定禁止跨頁斷裂 (<w:cantSplit/>)
-    4. 表格內文字段落無任何特殊樣式設定 (重設為預設內文 Normal，移除 Compact 或其他 pStyle)
+    3. 依表頭列數為表頭補齊粗體 (<w:b/>)
+    4. 依 repeat_table_header 控制 <w:tblHeader/>（預設 False 徹底移除）；所有列設定禁止跨頁斷裂 (<w:cantSplit/>)
+    5. 表格內文字段落重設為預設內文 Normal（移除 Compact 等 pStyle）
     """
     if not os.path.exists(docx_path):
+        raise FileNotFoundError(f"DOCX file not found for table styling: {docx_path}")
+
+    import docx
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = docx.Document(docx_path)
+    if not doc.tables:
         return
 
-    try:
-        import docx
-        from docx.oxml import OxmlElement
-        from docx.oxml.ns import qn
-    except ImportError:
-        return
+    _coalesce_adjacent_docx_tables(doc, qn)
 
-    try:
-        doc = docx.Document(docx_path)
-        if not doc.tables:
-            return
+    grid_style = _resolve_doc_style_by_type(
+        doc, ('Table Grid', '表格格線', 'TableGrid'), WD_STYLE_TYPE.TABLE
+    )
+    normal_style = _resolve_doc_style_by_type(
+        doc, ('Normal', '內文', '標準'), WD_STYLE_TYPE.PARAGRAPH
+    )
+    grid_style_id = str(grid_style.style_id) if (grid_style is not None and grid_style.style_id) else 'TableGrid'
 
-        _coalesce_adjacent_docx_tables(doc, qn)
+    def _set_tbl_style_xml(table_elem):
+        tblPr = table_elem._tbl.tblPr
+        if tblPr is None:
+            tblPr = OxmlElement('w:tblPr')
+            table_elem._tbl.insert(0, tblPr)
+        tblStyle = tblPr.find(qn('w:tblStyle'))
+        if tblStyle is None:
+            tblStyle = OxmlElement('w:tblStyle')
+            tblPr.insert(0, tblStyle)
+        tblStyle.set(qn('w:val'), grid_style_id)
 
-        grid_style = None
-        for s_name in ['Table Grid', '表格格線', 'TableGrid']:
-            if s_name in doc.styles:
-                grid_style = doc.styles[s_name]
-                break
-
-        def _set_tbl_style_xml(table_elem):
-            tblPr = table_elem._tbl.tblPr
-            if tblPr is None:
-                tblPr = OxmlElement('w:tblPr')
-                table_elem._tbl.insert(0, tblPr)
+    def _normalize_table_width(table_elem):
+        tblPr = table_elem._tbl.tblPr
+        if tblPr is None:
+            tblPr = OxmlElement('w:tblPr')
+            table_elem._tbl.insert(0, tblPr)
+        tblW = tblPr.find(qn('w:tblW'))
+        if tblW is None:
+            tblW = OxmlElement('w:tblW')
             tblStyle = tblPr.find(qn('w:tblStyle'))
-            if tblStyle is None:
-                tblStyle = OxmlElement('w:tblStyle')
-                tblPr.insert(0, tblStyle)
-            tblStyle.set(qn('w:val'), 'TableGrid')
+            insert_idx = list(tblPr).index(tblStyle) + 1 if tblStyle is not None else 0
+            tblPr.insert(insert_idx, tblW)
+        tblW.set(qn('w:w'), '5000')
+        tblW.set(qn('w:type'), 'pct')
 
-        def _normalize_table_width(table_elem):
-            tblPr = table_elem._tbl.tblPr
-            if tblPr is None:
-                tblPr = OxmlElement('w:tblPr')
-                table_elem._tbl.insert(0, tblPr)
-            tblW = tblPr.find(qn('w:tblW'))
-            if tblW is None:
-                tblW = OxmlElement('w:tblW')
-                tblStyle = tblPr.find(qn('w:tblStyle'))
-                insert_idx = list(tblPr).index(tblStyle) + 1 if tblStyle is not None else 0
-                tblPr.insert(insert_idx, tblW)
-            tblW.set(qn('w:w'), '5000')
-            tblW.set(qn('w:type'), 'pct')
-
-        def _apply_row_repeat_and_cant_split(table_elem):
-            trs = table_elem._tbl.findall(qn('w:tr'))
-            if not trs:
-                return
-            header_end_idx = max(0, _docx_table_header_row_count(trs, qn) - 1)
-
-            for r_idx, tr in enumerate(trs):
-                trPr = tr.find(qn('w:trPr'))
-                if trPr is None:
-                    trPr = OxmlElement('w:trPr')
-                    tr.insert(0, trPr)
-                existing_hdr = trPr.find(qn('w:tblHeader'))
-                if r_idx <= header_end_idx:
-                    if trPr.find(qn('w:cantSplit')) is None:
-                        cant = OxmlElement('w:cantSplit')
-                        if existing_hdr is not None:
-                            trPr.insert(list(trPr).index(existing_hdr), cant)
-                        else:
-                            trPr.append(cant)
-                    if existing_hdr is None:
-                        trPr.append(OxmlElement('w:tblHeader'))
-                else:
+    def _apply_row_repeat_and_cant_split(table_elem, header_end_idx: int, repeat_header: bool = False):
+        trs = table_elem._tbl.findall(qn('w:tr'))
+        if not trs:
+            return
+        for r_idx, tr in enumerate(trs):
+            trPr = tr.find(qn('w:trPr'))
+            if trPr is None:
+                trPr = OxmlElement('w:trPr')
+                tr.insert(0, trPr)
+            existing_hdr = trPr.find(qn('w:tblHeader'))
+            if repeat_header and r_idx <= header_end_idx:
+                if trPr.find(qn('w:cantSplit')) is None:
+                    cant = OxmlElement('w:cantSplit')
                     if existing_hdr is not None:
-                        trPr.remove(existing_hdr)
-                    if trPr.find(qn('w:cantSplit')) is None:
-                        trPr.append(OxmlElement('w:cantSplit'))
-
-        def _format_table(tbl):
-            if grid_style is not None:
-                try:
-                    tbl.style = grid_style
-                except Exception:
-                    _set_tbl_style_xml(tbl)
+                        trPr.insert(list(trPr).index(existing_hdr), cant)
+                    else:
+                        trPr.append(cant)
+                if existing_hdr is None:
+                    trPr.append(OxmlElement('w:tblHeader'))
             else:
+                if existing_hdr is not None:
+                    trPr.remove(existing_hdr)
+                if trPr.find(qn('w:cantSplit')) is None:
+                    trPr.append(OxmlElement('w:cantSplit'))
+
+    def _format_table(tbl):
+        if grid_style is not None:
+            try:
+                tbl.style = grid_style
+            except Exception:
                 _set_tbl_style_xml(tbl)
+        else:
+            _set_tbl_style_xml(tbl)
 
-            _normalize_table_width(tbl)
-            _apply_row_repeat_and_cant_split(tbl)
+        _normalize_table_width(tbl)
+        trs = tbl._tbl.findall(qn('w:tr'))
+        header_end_idx = max(0, _docx_table_header_row_count(trs, qn) - 1) if trs else 0
+        if trs:
+            _bold_table_header_rows(trs, header_end_idx, OxmlElement, qn)
+        _apply_row_repeat_and_cant_split(tbl, header_end_idx=header_end_idx, repeat_header=repeat_table_header)
 
-            for row in tbl.rows:
-                for cell in row.cells:
-                    tcPr = cell._tc.tcPr
-                    if tcPr is not None:
-                        tcW = tcPr.find(qn('w:tcW'))
-                        if tcW is not None and tcW.get(qn('w:type')) == 'auto' and tcW.get(qn('w:w')) == '0':
-                            tcPr.remove(tcW)
-                    for p in cell.paragraphs:
-                        try:
-                            p.style = 'Normal'
-                        except Exception:
-                            pass
-                        pPr = p._p.pPr
-                        if pPr is not None:
-                            pStyle = pPr.find(qn('w:pStyle'))
-                            if pStyle is not None:
-                                pPr.remove(pStyle)
-                            if len(pPr) == 0:
-                                p._p.remove(pPr)
-                    for nested in cell.tables:
-                        _format_table(nested)
+        for row in tbl.rows:
+            for cell in row.cells:
+                tcPr = cell._tc.tcPr
+                if tcPr is not None:
+                    tcW = tcPr.find(qn('w:tcW'))
+                    if tcW is not None and tcW.get(qn('w:type')) == 'auto' and tcW.get(qn('w:w')) == '0':
+                        tcPr.remove(tcW)
+                for p in cell.paragraphs:
+                    if normal_style is not None:
+                        p.style = normal_style
+                    pPr = p._p.pPr
+                    if pPr is not None:
+                        pStyle = pPr.find(qn('w:pStyle'))
+                        if pStyle is not None:
+                            pPr.remove(pStyle)
+                        if len(pPr) == 0:
+                            p._p.remove(pPr)
+                for nested in cell.tables:
+                    _format_table(nested)
 
-        for tbl in doc.tables:
-            _format_table(tbl)
+    for tbl in doc.tables:
+        _format_table(tbl)
 
-        doc.save(docx_path)
-        print(f"Applied 'Table Grid' style to {len(doc.tables)} table(s) in {docx_path}")
-    except Exception as e:
-        print(f"[Warning] 表格樣式後處理失敗: {e}")
+    doc.save(docx_path)
+    print(f"Applied 'Table Grid' style to {len(doc.tables)} table(s) in {docx_path}")
+
+
+def extract_template_style_whitelist(template_path: Optional[str]) -> Tuple[Set[str], Set[str]]:
+    """
+    Extract (styleId_set, style_name_set) from template.docx word/styles.xml pre-Pandoc.
+    """
+    style_ids: Set[str] = set()
+    style_names: Set[str] = set()
+    if not template_path or not os.path.exists(template_path):
+        return style_ids, style_names
+
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    w_tag = f"{{{w_ns}}}"
+    with zipfile.ZipFile(template_path, "r") as zf:
+        if "word/styles.xml" not in zf.namelist():
+            return style_ids, style_names
+        root = safe_xml_fromstring(zf.read("word/styles.xml"))
+    for st in root.findall(f"{w_tag}style"):
+        sid = st.get(f"{w_tag}styleId")
+        if sid:
+            style_ids.add(sid)
+        name_el = st.find(f"{w_tag}name")
+        if name_el is not None:
+            val = name_el.get(f"{w_tag}val")
+            if val:
+                style_names.add(val)
+    return style_ids, style_names
+
+
+def _is_pure_drawing_paragraph(p_el: Any, qn: Any) -> bool:
+    """Return True if paragraph has no visible text and contains an embedded drawing/picture."""
+    visible_txt = "".join(t.text or "" for t in p_el.iter(qn('w:t'))).strip()
+    if visible_txt:
+        return False
+    return (
+        p_el.find('.//' + qn('w:drawing')) is not None
+        or p_el.find('.//' + qn('w:pict')) is not None
+        or p_el.find('.//' + qn('w:object')) is not None
+    )
+
+
+def _detect_pandoc_heading_level(p_obj: Any) -> Optional[int]:
+    st = getattr(p_obj, "style", None)
+    if st is None:
+        return None
+    sname_low = (getattr(st, "name", None) or "").strip().lower()
+    sid_low = (getattr(st, "style_id", None) or "").strip().lower()
+    for lvl in (1, 2, 3, 4):
+        if sname_low in (f"heading {lvl}", f"標題 {lvl}", f"标题 {lvl}", f"heading{lvl}") or sid_low in (
+            str(lvl),
+            f"heading{lvl}",
+        ):
+            return lvl
+    return None
+
+
+def apply_template_style_whitelist_and_mappings_to_docx(
+    docx_path: str,
+    template_path: Optional[str] = None,
+    style_mapping: Optional[Dict[str, Any]] = None,
+) -> None:
+    """
+    Post-Pandoc OpenXML style enforcement (A1, A2, A4):
+    1. Map pure <w:drawing> body paragraphs to template '圖片' (fallback Normal).
+    2. Swap Heading 1..4 to user-mapped styles from `style_mapping` without cascading swaps.
+    3. Convert Emphasis / italic runs with NO CJK chars to selected italic character style
+       (fallback '英文斜體' if in template, else <w:i/>).
+    4. Reset non-whitelist paragraph/run styles (BodyText, FirstParagraph, Pandoc phantom styles)
+       to Normal and remove phantom <w:style> nodes from output word/styles.xml.
+    """
+    if not os.path.exists(docx_path):
+        raise FileNotFoundError(f"DOCX file not found for style cleanup: {docx_path}")
+
+    import docx
+    from docx.enum.style import WD_STYLE_TYPE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = docx.Document(docx_path)
+    mapping = style_mapping if isinstance(style_mapping, dict) else {}
+    inline_mapping = mapping.get("inline_style_mapping") if isinstance(mapping.get("inline_style_mapping"), dict) else {}
+
+    tpl_ids, tpl_names = extract_template_style_whitelist(template_path)
+    normal_style = _resolve_doc_style_by_type(doc, ("Normal", "內文", "標準"), WD_STYLE_TYPE.PARAGRAPH)
+
+    # A1: Pure-drawing paragraphs -> template 圖片 (else Normal)
+    image_style = _resolve_doc_style_by_type(doc, ("圖片", "图片"), WD_STYLE_TYPE.PARAGRAPH)
+    if tpl_ids and image_style is not None:
+        if image_style.style_id not in tpl_ids and image_style.name not in tpl_names:
+            image_style = None
+    target_img_style = image_style or normal_style
+    pure_img_elements: Set[int] = set()
+    for p in doc.paragraphs:
+        if _is_pure_drawing_paragraph(p._p, qn):
+            pure_img_elements.add(id(p._p))
+            if target_img_style is not None:
+                p.style = target_img_style
+
+    # A2: Snapshot original Heading 1..4 levels first to avoid cascading swaps (e.g. h1->H2, h2->H3)
+    level_targets: Dict[int, Any] = {}
+    for lvl in (1, 2, 3, 4):
+        raw_target = mapping.get(f"h{lvl}") or mapping.get(f"H{lvl}")
+        if isinstance(raw_target, str) and raw_target.strip():
+            resolved_h = _resolve_doc_style_by_type(doc, [raw_target.strip()], WD_STYLE_TYPE.PARAGRAPH)
+            if resolved_h is not None:
+                level_targets[lvl] = resolved_h
+            else:
+                print(f"[Warning] Mapped heading style '{raw_target}' for H{lvl} not found in DOCX styles.")
+
+    if level_targets:
+        para_heading_snapshot: List[Tuple[Any, int]] = []
+        for p in doc.paragraphs:
+            if id(p._p) in pure_img_elements:
+                continue
+            orig_lvl = _detect_pandoc_heading_level(p)
+            if orig_lvl is not None and orig_lvl in level_targets:
+                para_heading_snapshot.append((p, orig_lvl))
+        for p, orig_lvl in para_heading_snapshot:
+            p.style = level_targets[orig_lvl]
+
+    # A4: Convert Emphasis / italic runs with NO CJK chars to selected italic char style (or <w:i/>)
+    italic_mode, italic_sid = _resolve_inline_style_target(
+        inline_mapping, "inline_italic", doc, ("英文斜體", "英文斜体")
+    )
+    emphasis_style = _resolve_doc_style_by_type(doc, ("Emphasis",), WD_STYLE_TYPE.CHARACTER)
+    emphasis_vals: Set[str] = {"Emphasis"}
+    if emphasis_style is not None and emphasis_style.style_id:
+        emphasis_vals.add(str(emphasis_style.style_id))
+
+    if italic_mode != "ignore":
+        for r_el in doc.element.body.iter(qn('w:r')):
+            run_txt = "".join(t.text or "" for t in r_el.findall(qn('w:t')))
+            if not run_txt.strip():
+                continue
+            if _CJK_CHAR_RE.search(run_txt) or not re.search(r"[A-Za-z0-9]", run_txt):
+                continue
+            rPr = r_el.find(qn('w:rPr'))
+            if rPr is None:
+                continue
+            rStyle_el = rPr.find(qn('w:rStyle'))
+            rstyle_val = rStyle_el.get(qn('w:val')) if rStyle_el is not None else None
+            is_emphasis = bool(rstyle_val and rstyle_val in emphasis_vals)
+            i_el = rPr.find(qn('w:i'))
+            has_direct_i = bool(i_el is not None and i_el.get(qn('w:val')) not in ("0", "false", "off"))
+            if not (is_emphasis or (has_direct_i and rstyle_val is None)):
+                continue
+
+            if italic_mode == "style" and italic_sid:
+                if is_emphasis and rStyle_el is not None:
+                    rPr.remove(rStyle_el)
+                for it_tag in ('w:i', 'w:iCs'):
+                    for old_it in list(rPr.findall(qn(it_tag))):
+                        rPr.remove(old_it)
+                _set_rpr_style_id(rPr, italic_sid, OxmlElement, qn)
+            elif italic_mode == "direct" and is_emphasis:
+                if rStyle_el is not None:
+                    rPr.remove(rStyle_el)
+                for old_it in list(rPr.findall(qn('w:i'))):
+                    if old_it.get(qn('w:val')) in ("0", "false", "off"):
+                        rPr.remove(old_it)
+                if rPr.find(qn('w:i')) is None:
+                    rPr.append(OxmlElement('w:i'))
+
+    # A1: Enforce template whitelist on all paragraph/run styles and strip phantom <w:style> nodes
+    if tpl_ids or tpl_names:
+        styles_root = doc.styles.element
+        valid_out_ids: Set[str] = set()
+        for st_el in list(styles_root.findall(qn('w:style'))):
+            sid = st_el.get(qn('w:styleId'))
+            name_el = st_el.find(qn('w:name'))
+            sname = name_el.get(qn('w:val')) if name_el is not None else None
+            if (sid and sid in tpl_ids) or (sname and sname in tpl_names):
+                if sid:
+                    valid_out_ids.add(sid)
+            else:
+                styles_root.remove(st_el)
+
+        if normal_style is not None and normal_style.style_id:
+            valid_out_ids.add(str(normal_style.style_id))
+
+        for p_el in doc.element.body.iter(qn('w:p')):
+            pPr = p_el.find(qn('w:pPr'))
+            if pPr is None:
+                continue
+            pStyle = pPr.find(qn('w:pStyle'))
+            if pStyle is not None:
+                pval = pStyle.get(qn('w:val'))
+                if pval and pval not in valid_out_ids:
+                    if normal_style is not None and normal_style.style_id:
+                        pStyle.set(qn('w:val'), str(normal_style.style_id))
+                    else:
+                        pPr.remove(pStyle)
+
+        for r_el in doc.element.body.iter(qn('w:r')):
+            rPr = r_el.find(qn('w:rPr'))
+            if rPr is None:
+                continue
+            rStyle = rPr.find(qn('w:rStyle'))
+            if rStyle is not None:
+                rval = rStyle.get(qn('w:val'))
+                if rval and rval not in valid_out_ids:
+                    rPr.remove(rStyle)
+
+    doc.save(docx_path)
+
+
+def isolate_markdown_image_lines(md_content: str) -> str:
+    """
+    Ensure Markdown image sequences sit on their own paragraphs (blank lines around)
+    while preserving single-line space-separated side-by-side images (`![](){..} ![](){..}`)
+    and leaving pipe-table rows untouched.
+    """
+    img_token_pattern = r'!\[[^\]]*\]\([^)]+\)(?:\{[^\n}]*\})?'
+    img_seq_pattern = img_token_pattern + r'(?:[ \t]+' + img_token_pattern + r')*'
+    seq_re = re.compile(r'[ \t]*(' + img_seq_pattern + r')[ \t]*')
+
+    out_parts: List[str] = []
+    pos = 0
+    for m in seq_re.finditer(md_content):
+        line_start = md_content.rfind('\n', 0, m.start()) + 1
+        line_prefix = md_content[line_start:m.start()].lstrip()
+        if line_prefix.startswith('|'):
+            continue
+
+        out_parts.append(md_content[pos:m.start()])
+        seq = m.group(1).strip()
+
+        prefix_nl = ""
+        if m.start() > 0:
+            if md_content[m.start() - 1] != '\n':
+                prefix_nl = "\n\n"
+            elif m.start() < 2 or md_content[m.start() - 2] != '\n':
+                prefix_nl = "\n"
+
+        suffix_nl = ""
+        if m.end() < len(md_content):
+            if md_content[m.end()] != '\n':
+                suffix_nl = "\n\n"
+            elif m.end() + 1 >= len(md_content) or md_content[m.end() + 1] != '\n':
+                suffix_nl = "\n"
+
+        out_parts.append(f"{prefix_nl}{seq}{suffix_nl}")
+        pos = m.end()
+
+    out_parts.append(md_content[pos:])
+    return "".join(out_parts)
 
 _INTERNAL_IMAGE_EXTENSIONS = (
     ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".dib", ".tif", ".tiff", ".gif"
@@ -1012,7 +1468,10 @@ def rewrite_markdown_image_paths(
 def main():
     parser = argparse.ArgumentParser(description="Convert Markdown to Word Document.")
     parser.add_argument('--files', '--target', nargs='+', help="Specific markdown files to convert")
+    parser.add_argument('--output', help="Explicit output .docx file path (single-file conversion)")
     parser.add_argument('--template', help="Explicit path to a .docx reference template (overrides auto-detect)")
+    parser.add_argument('--style-mapping-file', '--style_mapping_file', dest='style_mapping_file', default=None, help="Path to JSON style mapping file (H1-H4 and inline_style_mapping)")
+    parser.add_argument('--repeat-table-header', action='store_true', default=False, help="Enable repeating table headers across pages (<w:tblHeader/>)")
     parser.add_argument('--image-width', default='80%', help="Default width for images without width attribute (e.g. '80%', '100%', 'none')")
     parser.add_argument('--skip-text-postprocess', action='store_true', help="Skip duplicate founder/symbol text postprocessing when already processed by MarkdownPostProcessor")
     args = parser.parse_args()
@@ -1063,32 +1522,51 @@ def main():
     if not md_files:
         print("No Markdown files to convert.")
         return
-        
+
+    if args.output and len(md_files) > 1:
+        print("[ERROR] --output can only be used with a single input Markdown file.")
+        sys.exit(1)
+
     print(f"Found {len(md_files)} Markdown files to convert.")
-    
+
     import uuid
     import tempfile
     import json
-    
-    # 讀取人工判定方正亂碼字庫（僅在未經統一後處理時啟用）
-    correction_dict_path = _data_dir / 'Json' / 'founder_correction_dict.json'
-    founder_corrections = {}
-    if not getattr(args, 'skip_text_postprocess', False) and correction_dict_path.exists():
-        try:
-            with open(correction_dict_path, 'r', encoding='utf-8') as f:
-                founder_corrections = json.load(f)
-            print(f"載入方正亂碼人工判定字庫，共 {len(founder_corrections)} 筆對應。")
-        except Exception as e:
-            print(f"[Warning] 讀取 founder_correction_dict.json 失敗: {e}")
-            
-    
+
+    style_mapping: Dict[str, Any] = {}
+    if args.style_mapping_file:
+        sm_path = Path(args.style_mapping_file)
+        if not sm_path.exists():
+            print(f"[ERROR] Style mapping file not found: {sm_path}")
+            sys.exit(1)
+        with open(sm_path, 'r', encoding='utf-8') as smf:
+            loaded_sm = json.load(smf)
+        if isinstance(loaded_sm, dict):
+            style_mapping = loaded_sm
+
+    inline_style_mapping = (
+        style_mapping.get("inline_style_mapping")
+        if isinstance(style_mapping.get("inline_style_mapping"), dict)
+        else {}
+    )
+
+    from src.scripts.docx_punctuation_processor import apply_punctuation_rules_to_docx
+
+    failed_files: List[Tuple[str, str]] = []
+
     for md_path in md_files:
         print(f"Converting: {md_path}")
         temp_md_path = None
         try:
-            out_name = Path(md_path).stem + ".docx"
-            out_dir = os.path.dirname(md_path) or input_dir
-            out_path = os.path.join(out_dir, out_name)
+            if args.output:
+                out_path = str(Path(args.output))
+                out_parent = os.path.dirname(os.path.abspath(out_path))
+                if out_parent:
+                    os.makedirs(out_parent, exist_ok=True)
+            else:
+                out_name = Path(md_path).stem + ".docx"
+                out_dir = os.path.dirname(md_path) or input_dir
+                out_path = os.path.join(out_dir, out_name)
             already_postprocessed = bool(getattr(args, 'skip_text_postprocess', False))
             
             # Step 0: Read MD, escape numbered lists, save to isolated UUID temp file
@@ -1096,14 +1574,7 @@ def main():
                 md_content = f.read()
                 
             if not already_postprocessed:
-                # 套用人工判定字庫替換 (方正排版亂碼修復)
-                if founder_corrections:
-                    for bad_char, good_char in founder_corrections.items():
-                        if not bad_char or bad_char.startswith('_'):
-                            continue
-                        md_content = md_content.replace(bad_char, good_char)
-                
-                # 套用 clean_founder_text 方正亂碼修復 (涵蓋彝文區 GBK 映射等)
+                # 套用 clean_founder_text 方正亂碼修復 (涵蓋彝文區 GBK 映射等；漢字替換禁止於 .md 階段執行)
                 try:
                     from src.founder_tools.fix_founder_fonts import clean_founder_text
                     md_content = clean_founder_text(md_content)
@@ -1160,10 +1631,8 @@ def main():
                 except ImportError:
                     pass
 
-            # 確保圖片 Markdown 語法獨立成行（前後各加空行），並相容屬性語法 {...}
-            img_token_pattern = r'!\[[^\]]*\]\([^)]+\)(?:\{[^\n}]*\})?'
-            md_content = re.sub(r'([^\n])\n*(' + img_token_pattern + r')', r'\1\n\n\2', md_content)
-            md_content = re.sub(r'(' + img_token_pattern + r')\n*([^\n])', r'\1\n\n\2', md_content)
+            # 確保圖片序列獨立成段（保留同行並排多圖 ![](){..} ![](){..}，不於其間強插空行）
+            md_content = isolate_markdown_image_lines(md_content)
 
             # 抽離 HTML <table>（保留 rowspan/colspan）並保護內文/GFM 表格中的 <sup>/<sub>
             md_content, extracted_html_tables = extract_html_tables_for_pandoc(md_content)
@@ -1189,19 +1658,42 @@ def main():
                 outputfile=out_path,
                 extra_args=pandoc_extra
             )
-            inject_html_tables_and_scripts_into_docx(out_path, extracted_html_tables)
-            apply_table_styles_to_docx(out_path)
+            inject_html_tables_and_scripts_into_docx(
+                out_path,
+                extracted_html_tables,
+                repeat_table_header=bool(args.repeat_table_header),
+                inline_style_mapping=inline_style_mapping,
+                _defer_tbl_header_strip=True,
+            )
+            apply_table_styles_to_docx(
+                out_path,
+                repeat_table_header=bool(args.repeat_table_header),
+            )
+            apply_template_style_whitelist_and_mappings_to_docx(
+                out_path,
+                template_path=template_path,
+                style_mapping=style_mapping,
+            )
+            apply_punctuation_rules_to_docx(
+                out_path,
+                report_stem=Path(md_path).stem,
+            )
             print(f"Saved DOCX to {out_path}")
         except Exception as e:
             import traceback
             tb_str = traceback.format_exc()
             print(f"[ERROR] Error converting {md_path}: {e}\n{tb_str}")
+            failed_files.append((md_path, str(e)))
         finally:
             if temp_md_path and os.path.exists(temp_md_path):
                 try:
                     os.remove(temp_md_path)
                 except OSError:
                     pass
+
+    if failed_files:
+        print(f"[ERROR] {len(failed_files)} file(s) failed conversion: {[f for f, _ in failed_files]}")
+        sys.exit(1)
 
 if __name__ == '__main__':
     try:

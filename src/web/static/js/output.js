@@ -90,6 +90,13 @@
                 restore();
                 return;
             }
+            if (res.status === 409 || res.status === 422) {
+                const errData = await res.json().catch(() => ({}));
+                const detail = errData && typeof errData.detail === 'string' ? errData.detail : '';
+                tb.notify(detail || '驗收未通過，已阻斷交付', 'error');
+                restore();
+                return;
+            }
             if (!res.ok) throw new Error(`伺服器回應異常 (${res.status})`);
             const result = await res.json();
 

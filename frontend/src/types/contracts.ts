@@ -43,28 +43,49 @@ export interface PodAuditSummary {
   readonly violations_count: number;
 }
 
+export interface PodSectionAuditItem {
+  readonly section_id: string;
+  readonly title: string;
+  readonly traffic_light: "green" | "yellow" | "red";
+  readonly status: "GREEN" | "YELLOW" | "RED";
+  readonly char_count: number;
+  readonly raw_char_count: number;
+  readonly paragraph_count: number;
+  readonly violations?: Record<string, unknown>[];
+  readonly message: string;
+}
+
 export interface PodPropagateResponse {
-  readonly status: "success";
+  readonly status: "success" | "blocked";
   readonly session_id: string;
-  readonly engine_mode: "rule_first" | "vlm_continuation";
+  readonly engine_mode: "rule_first" | "hybrid_ai" | "vlm_continuation";
   readonly is_valid: boolean;
-  readonly final_docx_name: string;
+  readonly final_docx_name: string | null;
   readonly audit_summary: PodAuditSummary;
   readonly audit_report: Record<string, unknown>;
 }
 
 export interface PodVlmContinuationResponse {
-  readonly status: "success";
+  readonly status: "success" | "blocked";
   readonly session_id: string;
   readonly result: Record<string, unknown>;
-  readonly download_docx_url: string;
-  readonly download_md_url: string;
+  readonly download_docx_url: string | null;
+  readonly download_md_url: string | null;
   readonly audit_report_url: string;
 }
 
 export interface RuleFirstPropagationPayload {
   readonly engine_mode: "rule_first";
   readonly session_id: string;
+  readonly blueprint_json: string | null;
+  readonly manual_boundary_anchor: string | null;
+  readonly manual_boundary_idx: number | null;
+}
+
+export interface HybridAiPropagationPayload {
+  readonly engine_mode: "hybrid_ai";
+  readonly session_id: string;
+  readonly model: string;
   readonly blueprint_json: string | null;
   readonly manual_boundary_anchor: string | null;
   readonly manual_boundary_idx: number | null;
@@ -121,11 +142,33 @@ export interface FontInfoItem {
   readonly ai_layout_reason: string | null;
 }
 
+export interface DocxCharacterStyleItem {
+  readonly style_id: string;
+  readonly name: string;
+  readonly is_italic: boolean;
+  readonly vert_align: string | null;
+}
+
+export interface InlineFormatItem {
+  readonly category: "inline_superscript" | "inline_subscript" | "inline_italic";
+  readonly label: string;
+  readonly occurrence_count: number;
+  readonly page_count: number;
+  readonly sample_texts?: string[];
+  readonly font_names?: string[];
+  readonly suggested_style_id: string | null;
+  readonly suggested_style_name: string | null;
+  readonly current_target: string;
+}
+
 export interface FontScanResponse {
   readonly fonts: FontInfoItem[];
   readonly docx_styles?: string[];
   readonly docx_style_profiles?: Record<string, unknown>[];
   readonly default_roles?: string[];
+  readonly docx_character_styles?: DocxCharacterStyleItem[];
+  readonly inline_formats?: InlineFormatItem[];
+  readonly inline_style_mapping?: Record<string, string>;
 }
 
 export interface FontMappingEntry {
@@ -135,8 +178,10 @@ export interface FontMappingEntry {
 }
 
 export interface FontMappingSaveRequest {
+  readonly file_id: string | null;
   readonly mapping?: Record<string, FontMappingEntry>;
   readonly remove_keys?: string[];
+  readonly inline_style_mapping: Record<string, unknown> | null;
 }
 
 export interface FontMappingSaveResponse {
@@ -164,6 +209,9 @@ export interface QueueTasksResponse {
 
 export interface MarkdownRebuildRequest {
   readonly content: string;
+  readonly repeat_table_header: boolean;
+  readonly file_id: string | null;
+  readonly style_mapping: Record<string, unknown> | null;
 }
 
 export interface MarkdownRebuildResponse {
@@ -333,6 +381,7 @@ export interface ImageBlockContract {
 
 export type PropagationPayload =
   | RuleFirstPropagationPayload
+  | HybridAiPropagationPayload
   | VlmContinuationPropagationPayload;
 
 export type LayoutRecordContract =

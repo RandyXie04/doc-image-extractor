@@ -332,6 +332,87 @@ def extract_cell_text_with_scripts(
     return clean_table_cell_text("\n".join(rendered_lines))
 
 
+def _coalesce_note_lines(raw_note_lines: Sequence[str]) -> List[str]:
+    """Merge wrapped continuation note rows while keeping distinct bullet/note items separate."""
+    note_paragraphs: List[str] = []
+    for line in raw_note_lines:
+        if not note_paragraphs:
+            note_paragraphs.append(line)
+            continue
+        prev = note_paragraphs[-1]
+        starts_new = bool(_TABLE_NOTE_NEW_ITEM_RE.match(line))
+        prev_complete = bool(re.search(r"[。！？.!?；;]$", prev))
+        if starts_new or prev_complete:
+            note_paragraphs.append(line)
+        else:
+            if _CJK_EDGE_CHAR_RE.match(prev[-1]) and _CJK_EDGE_CHAR_RE.match(line[0]):
+                note_paragraphs[-1] = prev + line
+            else:
+                note_paragraphs[-1] = prev + " " + line
+    return note_paragraphs
+
+
+def _split_single_col_trailing_notes(row_list: List[List[str]]) -> Tuple[List[List[str]], List[str]]:
+    """
+    Single-column branch for split_trailing_table_notes:
+    Walk strictly from the bottom row upward so an earlier row containing '注：'
+    never slices valid data rows underneath it.
+    """
+    n_rows = len(row_list)
+    if n_rows < 2:
+        return row_list, []
+
+    best_note_start: Optional[int] = None
+    # Bound scan to a plausible trailing note suffix near the bottom of the table
+    min_probe = max(1, n_rows - 12)
+    for r_idx in range(n_rows - 1, min_probe - 1, -1):
+        txt = row_list[r_idx][0].strip() if row_list[r_idx] else ""
+        if not txt:
+            continue
+        if _TABLE_NOTE_PREFIX_RE.match(txt):
+            # Validate every subsequent row down to the bottom belongs to this note block
+            followers_valid = True
+            prev_txt = txt
+            for f_idx in range(r_idx + 1, n_rows):
+                ftxt = row_list[f_idx][0].strip() if row_list[f_idx] else ""
+                if not ftxt:
+                    continue
+                is_bullet_or_note = bool(
+                    _TABLE_NOTE_PREFIX_RE.match(ftxt)
+                    or re.match(r"^\s*(?:[·•●▪◆※＊\*]|[\u2460-\u2473])", ftxt)
+                )
+                prev_complete = bool(re.search(r"[。！？.!?；;]$", prev_txt))
+                if not is_bullet_or_note and prev_complete:
+                    followers_valid = False
+                    break
+                prev_txt = ftxt
+            if followers_valid:
+                best_note_start = r_idx
+                # Stop once the top of the contiguous bottom note block is found,
+                # unless the row directly above is another explicit note header.
+                above_txt = row_list[r_idx - 1][0].strip() if (r_idx - 1 >= 1 and row_list[r_idx - 1]) else ""
+                if not (above_txt and _TABLE_NOTE_PREFIX_RE.match(above_txt)):
+                    break
+            else:
+                break
+
+    if best_note_start is None or best_note_start < 1:
+        return row_list, []
+
+    raw_note_lines = [
+        row_list[r_idx][0].strip()
+        for r_idx in range(best_note_start, n_rows)
+        if row_list[r_idx] and row_list[r_idx][0].strip()
+    ]
+    if not raw_note_lines:
+        return row_list, []
+
+    body_rows = row_list[:best_note_start]
+    while len(body_rows) > 1 and all(not c.strip() for c in body_rows[-1]):
+        body_rows.pop()
+    return body_rows, _coalesce_note_lines(raw_note_lines)
+
+
 def split_trailing_table_notes(
     rows: Sequence[Sequence[str]],
     table_obj: Any = None,
@@ -351,8 +432,11 @@ def split_trailing_table_notes(
         row_list.pop()
 
     ncols = max((len(r) for r in row_list), default=0)
-    if len(row_list) < 2 or ncols < 2:
+    if len(row_list) < 2 or ncols < 1:
         return row_list, []
+
+    if ncols == 1:
+        return _split_single_col_trailing_notes(row_list)
 
     # Walk backwards over trailing suffix of rows containing <= 1 non-empty cell
     suffix_start = len(row_list)
@@ -383,22 +467,7 @@ def split_trailing_table_notes(
         if non_empty:
             raw_note_lines.append(non_empty[0])
 
-    # Merge wrapped continuation note rows while keeping distinct bullet/note items separate
-    note_paragraphs: List[str] = []
-    for line in raw_note_lines:
-        if not note_paragraphs:
-            note_paragraphs.append(line)
-            continue
-        prev = note_paragraphs[-1]
-        starts_new = bool(_TABLE_NOTE_NEW_ITEM_RE.match(line))
-        prev_complete = bool(re.search(r"[。！？.!?；;]$", prev))
-        if starts_new or prev_complete:
-            note_paragraphs.append(line)
-        else:
-            if _CJK_EDGE_CHAR_RE.match(prev[-1]) and _CJK_EDGE_CHAR_RE.match(line[0]):
-                note_paragraphs[-1] = prev + line
-            else:
-                note_paragraphs[-1] = prev + " " + line
+    note_paragraphs = _coalesce_note_lines(raw_note_lines)
 
     body_rows = row_list[:note_start]
     # Also strip any empty spacer rows that sat immediately above the note block
@@ -1526,14 +1595,27 @@ def detect_three_line_table_regions(
                 if b.get("type", 0) != 0:
                     continue
                 bb = b.get("bbox", [0, 0, 0, 0])
-                if y0 - 42.0 <= bb[1] <= y0 + 2.0:
+                if bb[2] < x0 - 25.0 or bb[0] > x1 + 25.0:
+                    continue
+                if y0 - 42.0 <= bb[1] <= y0 + 2.0 and (bb[1] + bb[3]) * 0.5 <= y0 + 2.0:
                     txt = "".join(
                         s.get("text", "")
                         for l in b.get("lines", [])
                         for s in l.get("spans", [])
                     ).strip()
-                    if _TABLE_CAPTION_RE.match(txt):
+                    if _TABLE_CAPTION_RE.match(txt) or is_continuation_table_marker(txt):
                         caption_txt = txt
+                        break
+                # Also check individual lines when a preceding block sits right above top_rule_y
+                if y0 - 42.0 <= bb[3] <= y0 + 8.0:
+                    for ln in reversed(b.get("lines", [])):
+                        lb = ln.get("bbox", bb)
+                        if y0 - 42.0 <= lb[1] <= y0 + 2.0 and (lb[1] + lb[3]) * 0.5 <= y0 + 2.0:
+                            ltxt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
+                            if _TABLE_CAPTION_RE.match(ltxt) or is_continuation_table_marker(ltxt):
+                                caption_txt = ltxt
+                                break
+                    if caption_txt:
                         break
 
         if not caption_txt and _is_toc_false_positive_region(resolved_blocks, x0, y0, x1, y1):
@@ -1740,7 +1822,9 @@ def reconstruct_table_from_2d_spans(
 
     col_bounds = _derive_column_boundaries(in_region, region)
     num_cols = len(col_bounds)
-    if num_cols < 2:
+    if num_cols == 0:
+        return None
+    if num_cols == 1 and not bool((region.caption_text or "").strip()):
         return None
 
     # 1. Reconstruct Header Row (top_rule_y <= cy <= mid_rule_y)

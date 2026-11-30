@@ -8,7 +8,7 @@ This document establishes the ubiquitous language and architectural terminology 
 
 ### Vector Extraction Pipeline (高速向量通道)
 
-The extraction pipeline using PyMuPDF (`src/scripts/book_layout_extractor.py`) to parse digital vector PDFs by directly extracting native geometric text streams, font roles, and layout blocks without image rasterization.
+The extraction pipeline using PyMuPDF (`src/scripts/book_layout_extractor.py`) to parse digital vector PDFs by directly extracting native geometric text streams, font roles, and layout blocks without image rasterization. Includes single-line side-by-side figure assembly (`![](){width=XX%}`), X-projection multi-column caption clustering, opt-in inline `<sup>`/`<sub>` and Latin `*italic*` extraction (`preserve_inline_formatting`, skipping categories mapped to `"ignore"`), conditional `標粗` style vs `**...**` for `【参考文献】`, opt-in front-matter filtering (`strip_front_matter`), `\x08{2,}` to `...` normalization before control-char stripping, and `Hanzi <-> Hanzi/alnum` whitespace cleanup.
 
 ### OCR Pipeline (深度辨識通道)
 
@@ -47,23 +47,27 @@ Deep extraction pipeline (`src/extraction/formula_pipeline.py`, `src/extraction/
 
 ### Markdown Postprocessing
 
-The stage following geometric layout reflow and OCR recognition that applies semantic domain rules, dictionary entry heading demotion, CMap character normalization, rare character analysis, and output length anomaly checks to finalized Markdown (`src/extraction/post_processor.py`).
+The stage following geometric layout reflow and OCR recognition that applies semantic domain rules, dictionary entry heading demotion, CMap character normalization, rare character analysis, and output length anomaly checks to finalized Markdown (`src/extraction/post_processor.py`). Static Hanzi typo dictionary substitutions are banned at the `.md` stage (`ocr_rare_char_corrector.apply_corrections` is a no-op), and dictionary citation heuristics (`src/scripts/dictionary_post_processor.py`) explicitly exclude leading `【缺字】` via `(?!【缺字】)`.
 
 ### Symbol Normalization & Mapper (特殊符號配置化映射)
 
-The rule-based postprocessor (`src/extraction/symbol_mapper.py`) driven by `config/symbol_mapping.json` that restores circled numbers (`①`~`⑳`), repairs truncated Chinese parentheses (e.g., `一)` -> `（一）`), normalizes tildes `~` to `～` to prevent Pandoc subscript syntax misinterpretations, and strips invalid empty image placeholders.
+The rule-based postprocessor (`src/extraction/symbol_mapper.py`) driven by `config/symbol_mapping.json` that restores circled numbers (`①`~`⑳`), repairs truncated Chinese parentheses (e.g., `一)` -> `（一）`), normalizes tildes `~` to `～` to prevent Pandoc subscript syntax misinterpretations, and strips invalid empty image placeholders. Hanzi substitutions are prohibited at the `.md` stage; global Taiwanese quote normalization (`「」`/`『』` per Q3) and adjacent-quote pause insertion (`》《` -> `》、《`, `〉〈` -> `〉、〈`, `」「` -> `」、「`, `』『` -> `』、『`) run post-`.docx` via `apply_punctuation_rules_to_docx` (`src/scripts/docx_punctuation_processor.py`) reading `config/punctuation_rules.json` (with `data/JSON/founder_correction_dict.json` purged of legacy Hanzi entries).
 
 ### Rare Character Review (生僻字覆核)
 
-The process of inspecting Private Use Area (PUA) codes, Yi syllabary code points, and unrecognized glyphs produced by OCR against static dictionaries, outputting an audit report for manual human verification (`src/scripts/ocr_rare_char_corrector.py`).
+In the OCR pipeline (`src/scripts/process_ocr.py`, `src/scripts/ocr_rare_char_corrector.py`, `src/extraction/contracts.py`), per-character effective confidence (`effective_char_conf`, summing top-5 softmax probabilities across NFKC and simplified/traditional equivalents) is evaluated against `RARE_CHAR_CONF_THRESHOLD = 0.60`. Non-common ideographs (outside GB2312 Level-1 + clinical supplement for `zh_hans`, or Big5 Level-1 + TW/HK variants for `zh_hant`) scoring `< 0.60` are replaced in-place with `【缺字】` (`MISSING_GLYPH_TOKEN`) without guessing replacement characters, and recorded with page number, PDF `bbox`, confidence, and context in `{stem}_rare_char_review.txt/.json`. Native vector extraction segments are never masked.
 
 ### Font Metric & Role Analyzer (PDF 字型度量與角色分析器)
 
-The tool (`src/scripts/pdf_font_analyzer.py`) inspecting embedded font frequency, point sizes, and line heights in PDFs to automatically assign structural roles (`heading`, `body`, `caption`, `ignore`) and output user-editable mapping configurations (`config/fonts.json`).
+The tool (`src/scripts/pdf_font_analyzer.py`, `src/utils/docx_style_profiles.py`) inspecting embedded font frequency, point sizes, and line heights in PDFs to assign structural roles (`heading`, `body`, `caption`, `ignore`). `config/fonts.json` serves strictly as a read-only default fallback, while per-document user/AI mappings are isolated by `file_id` under `PATHS.scratch_dir/font_mappings/` (cleaned up on the 24-hour lifecycle). Extended to read 1-indexed `outline_level` (`1..9`) paragraph profiles, detect inline character formats (`inline_superscript`, `inline_subscript`, `inline_italic`), and map them exclusively to `w:type="character"` template styles (`read_docx_character_styles`), strictly isolated from paragraph style dropdowns.
 
 ### TOC Anchor & Heading Detector (目錄錨定與標題偵測器)
 
-Multi-layer heading detection subsystem (`src/founder_tools/core/heading_detector.py`, `src/founder_tools/core/toc_parser.py`) fusing regular expressions, relative font-size differentials, and TOC dot-leader page anchoring to prevent headings from degenerating into body paragraphs or sticking to adjacent lines.
+Multi-layer heading detection subsystem (`src/founder_tools/core/heading_detector.py`, `src/founder_tools/core/toc_parser.py`) fusing regular expressions, relative font-size differentials, and TOC dot-leader page anchoring, with consistent Simplified/Traditional `节`/`節` recognition and dynamic `has_part_level` hierarchy (`篇1/章2/节3/一、4` when `篇` is present, else `章1/节2/一、3`). Downstreams map H1–H4 cleanly to user-selected Word styles via `--style-mapping-file` in `src/scripts/md_to_docx.py`.
+
+### DOCX Style Whitelist & Table Postprocessing (Word 樣式白名單與表格後處理)
+
+Post-Pandoc OpenXML enforcement (`src/scripts/md_to_docx.py`) supporting `--style-mapping-file`, `--output`, and `--repeat-table-header` (default `False` per Q5). Builds a pre-Pandoc `(styleId, name)` whitelist from `template.docx`, maps pure `<w:drawing>` paragraphs to template `圖片` (else `Normal`), swaps `Heading 1..4` to mapped styles, assigns character `styleId`s via `<w:rStyle>` for `<sup>`/`<sub>` and non-CJK italic runs (`英文斜體`/`上標 字元`/`下標 字元`, falling back to direct `vertAlign`/`w:i`), resets non-whitelist styles (`BodyText`, `FirstParagraph`, Pandoc phantom styles) and purges phantom `<w:style>` nodes, bolds table header rows prior to header cleanup, coalesces continuation tables (`5000 pct` width and `<w:cantSplit/>` preserved), and strips `<w:tblHeader/>` across all tables unless `--repeat-table-header` is explicitly enabled. Atomic rebuilds write to temporary `.rebuilding_{uuid}.docx` files before `os.replace`.
 
 ### POD Diffusion Workflow (POD 範本學習與批量擴散工作流)
 
@@ -83,15 +87,15 @@ The discrete unit-level Markdown slicing mechanism (`src/pod_studio/section_ast.
 
 ### Deterministic Completion Gatekeeper (確定性驗收閘門 / PodValidator)
 
-The non-probabilistic validator (`src/pod_studio/pod_validator.py`) enforcing character conservation (flowcheck), required semantic badges, circled number sequence continuity, and Word custom style whitelist legality before Pandoc compilation.
+The non-probabilistic validator (`src/pod_studio/pod_validator.py`) enforcing pre-delivery verification on both Section ASTs and the final `.docx` DOM (interleaving `<w:p>` and `<w:tbl>` in document order) with zero-tolerance CJK/alphanumeric skeleton conservation (`delete`/`replace` -> ERROR, `autojunk=False`), required semantic badges, circled number sequence continuity, missing-glyph (`【缺字】` -> `\uE000`) warnings, and `word/styles.xml` whitelist legality.
 
 ### Visual Fallback Repair (VLM 視覺多模態局部修復)
 
-The repair strategy (`src/pod_studio/visual_fallback_repair.py`) targeting anomalous or corrupted section slices by taking 150 DPI page snapshots and prompting Vision Language Models (VLM) for multimodal structure and glyph reconstruction.
+The repair strategy (`src/pod_studio/visual_fallback_repair.py`) targeting anomalous section slices by taking 150 DPI page snapshots and prompting Vision Language Models (VLM) strictly for structural badge recovery (`prepend_badge`) and paragraph style tagging (`IndexTagging`), prohibiting any rewriting of body text characters.
 
 ### Propagation Engine (狀態機擴散引擎)
 
-The high-speed, zero-API-cost local state machine (`src/pod_studio/propagation_engine.py`) that executes regex matching, badge injection, and Pandoc custom style annotations (`::: {custom-style="..."}`) across section AST workspaces.
+The local propagation engine (`src/pod_studio/propagation_engine.py`) supporting deterministic offline `rule_first` execution (zero-model state machine where unmatched paragraphs retain their original/Normal style) and explicit `hybrid_ai` mode that invokes a configured LLM only for unclassified paragraphs or missing badges.
 
 ### Founder Bookmaker Repair (方正書版亂碼修復)
 
@@ -99,7 +103,7 @@ Subsystem (`src/founder_tools/`) resolving proprietary Founder Bookmaker (BDC) f
 
 ### Virtual Run Slicer (無損樣式分塊切分)
 
-OpenXML run-slicing technique (`src/founder_tools/core/run_slicer.py`) that splits Word runs to inject footnote reference markers while preserving original character-level properties (bold, italic, font face, font size).
+OpenXML run-slicing techniques preserving original character properties across split runs: (1) `RunSlicer` (`src/founder_tools/core/run_slicer.py`) splits Word runs to inject footnote reference markers while preserving bold, italic, font face, and font size; (2) `apply_punctuation_rules_to_docx` (`src/scripts/docx_punctuation_processor.py`) uses `lxml.etree` across `word/document.xml` (`doc.part._element`) and `word/footnotes.xml`/`word/endnotes.xml` (`Part._blob`) to normalize quotes to `「」`/`『』` while protecting English prose, then splices global punctuation rules right-to-left across `<w:r>/<w:t>` runs using `\uFFFC` hard barriers on `<m:oMath>`, drawings, `footnoteReference`, tabs, breaks, and `fldChar`, enforcing clean `rPr` boundaries (`b`/`i` only when shared on both sides; `vertAlign`/`u`/`highlight`/`rStyle` stripped) and hyperlink-closing safety.
 
 ### Dual-Anchor Footnote Matcher (雙向標記匹配器)
 
@@ -129,13 +133,13 @@ Decoupled Tkinter-based Windows native File Open / Save As dialog bridge (`src/s
 
 UI paradigm separating Publisher Editor Mode (focus on drag-and-drop, interactive crop sliders, Word template styling, native file dialogs) from Developer Debug Mode (GPU metrics, raw logs, AST outlines, font table inspection).
 
-### Dual-Engine POD Pipeline (POD 雙軌擴散策略)
+### Dual-Engine POD Pipeline (POD 三模擴散策略)
 
-The third-stage execution architecture in POD Studio providing a parameter-driven choice between high-speed zero-token state machine propagation (`PropagationEngine` with localized VLM fallback) and multimodal few-shot visual infilling (`SecureVLMContinuationEngine`), while converging on a unified AST representation, `DocxSerializer`, and `PodValidator` defensive gatekeeper.
+The third-stage execution architecture in POD Studio providing a parameter-driven choice across three explicit modes: `rule_first` (100% offline zero-model deterministic state machine), `hybrid_ai` (deterministic rules plus explicit LLM classification for unmatched paragraphs), and `vlm_continuation` (single/dual-page visual IndexTagging without text regeneration), all converging on a unified AST representation, `DocxSerializer`, and `PodValidator` defensive gatekeeper.
 
 ### DocxSerializer (OpenXML 高精度序列化深模組)
 
-A high-depth encapsulation module (`src/pod_studio/docx_writer.py`) providing a minimalistic single-call interface (`render_sections_to_docx`) that isolates python-docx and OpenXML DOM mutations, Pandoc custom-style block translations (`::: {custom-style="..."}`), image scaling, and table alignment across pipeline channels.
+A high-depth encapsulation module (`src/pod_studio/docx_writer.py`) providing `render_sections_to_docx` and `merge_styles_from_template` (safe `w:name`-based style merging with `styleId` conflict remapping, recursive `basedOn`/`link` closure, and cross-doc `numPr` stripping) alongside multi-image inline rendering (`{width=XX%}`), inline `<sup>`/`<sub>` runs, deterministic built-in style alias resolution, strict error reporting, and post-save `apply_punctuation_rules_to_docx` normalization (Q3).
 
 ### Strict TypeScript Contract Layer (前端嚴格型別契約層)
 
@@ -167,11 +171,11 @@ Global asynchronous concurrency lock (`get_gpu_semaphore()` in `src/web/dependen
 
 ### Dual-Mode File Delivery Loop (檔案交付雙模閉環)
 
-Artifact delivery mechanism (`window.toolbox.nativeSave` in `src/web/static/js/output.js` and `/api/native_save_file` in `src/web/routers/tools_router.py`) that invokes native Windows Save-As dialogs for local sessions while requiring an HTTP download endpoint (`fallbackUrl`) for seamless fallback on remote LAN browsers.
+Artifact delivery mechanism (`window.toolbox.nativeSave` in `src/web/static/js/output.js` and `/api/native_save_file` in `src/web/routers/tools_router.py`) that invokes native Windows Save-As dialogs for local sessions while falling back to HTTP downloads (`fallbackUrl`) for remote LAN browsers. When the backend returns HTTP 409/422 for a gatekeeper-blocked final deliverable, `nativeSave` surfaces the block reason in place without triggering `fallbackUrl` navigation; audit reports and raw/seed drafts remain unblocked.
 
 ### Zero Silent Fallback Policy (零靜默降級政策)
 
-Strict execution and schema invariant across core pipelines and web APIs, mandating explicit failure exceptions instead of unannounced downgrades, silent truncation, or placeholder strings: (1) schema validation rejects undeclared fields via Pydantic v2 `extra="forbid"` in extraction contracts (`StrictContractModel` in `src/extraction/contracts.py`) and web API models (`StrictApiSchema` in `src/web/schemas.py`); (2) model availability failures raise immediate exceptions in `src/utils/ollama_client.py`; and (3) VLM multimodal failures in POD Studio (`src/pod_studio/visual_fallback_repair.py` and `src/pod_studio/vlm_continuation_engine.py`) immediately raise `RuntimeError` rather than silently emitting `<!-- VLM_FAIL -->` HTML comments or raw prompt strings.
+Strict execution and schema invariant across core pipelines and web APIs, mandating explicit failure exceptions instead of unannounced downgrades, silent truncation, or placeholder strings: (1) schema validation rejects undeclared fields via Pydantic v2 `extra="forbid"` in extraction contracts (`StrictContractModel` in `src/extraction/contracts.py`) and web API models (`StrictApiSchema` in `src/web/schemas.py`); (2) model availability failures raise immediate exceptions in `src/utils/ollama_client.py` and `hybrid_ai` / `vlm_continuation` POD modes (`rule_first` remains 100% offline deterministic); (3) missing custom styles or broken/missing images in `DocxSerializer`, table styling failures in `md_to_docx.py`, and VLM multimodal failures in `src/pod_studio/visual_fallback_repair.py` and `src/pod_studio/vlm_continuation_engine.py` immediately raise `RuntimeError` or propagate failure exit codes rather than silently ignoring errors or emitting placeholder comments. Explicitly distinguishes prohibited silent-swallow placeholders from the specification-defined `【缺字】` (`MISSING_GLYPH_TOKEN`) marker in OCR low-confidence rare-character review (`effective_char_conf < 0.60`), which is strictly audited in `{stem}_rare_char_review.txt/.json` and surfaced as a `WARNING` yellow light (`\uE000`) in `PodValidator`.
 
 ### In-Memory Task Event Broadcaster (記憶體任務事件廣播器 / `TaskEventBroadcaster`)
 
@@ -183,11 +187,11 @@ Unidirectional HTTP streaming endpoints (`/api/tasks/{task_id}/events`, `/api/oc
 
 ### Pipeline State Handoff (主流程跨階無縫串接)
 
-The automated transition mechanism (`/api/pod/handoff_from_ocr` in `src/web/routers/pod_router.py`) bridging Step 1 (Full-auto OCR/Vector manuscript reconstruction) directly to Step 2 (POD Studio custom styling), automatically cloning `Book_seed.docx` and `source_book.pdf` into dedicated `pod_workspaces/{session_id}` directories without requiring manual file download and re-upload.
+The automated transition mechanism (`/api/pod/handoff_from_ocr` in `src/web/routers/pod_router.py`) bridging Step 1 (Full-auto OCR/Vector manuscript reconstruction) directly to Step 2 (POD Studio custom styling), cloning `Book_raw.docx`, `Book_seed.docx`, `Book_raw.md` (when present), and `source_book.pdf` into dedicated `pod_workspaces/{session_id}` directories, and routing vector PDFs vs scanned OCR drafts via `is_vector_pdf()`.
 
 ### Interactive Audit Inspector (互動式審計檢視器 / `AuditReportVisualizer`)
 
-Client-side diagnostic interface in `src/web/static/pod_studio.html` visualizing `audit_report.json` quality gates: provides real-time traffic-light filtering (🔴 Red / 🟡 Yellow / 🟢 Green tabs), accordion-based section inspections, and boundary resilience against malformed or empty reports.
+Client-side diagnostic interface in `src/web/static/pod_studio.html` visualizing `audit_report.json` quality gates governed by the `PodSectionAuditItem` (`StrictApiSchema`) contract: provides real-time lowercase `traffic_light` filtering (`red` / `yellow` / `green` tabs), `title`, `char_count`, `paragraph_count`, and per-section `violations` inspection with boundary resilience against malformed or empty reports.
 
 ### Sub-Router Modular Architecture (子路由模組化架構)
 
