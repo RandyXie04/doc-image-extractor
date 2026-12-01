@@ -3718,7 +3718,7 @@ def _process_single_pdf_page_layout(
     )
     page_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks)
     if enable_footnotes and page_footnotes:
-    body_blocks = _attach_detached_superscript_footnotes(body_blocks, body_size, page_footnotes)
+        body_blocks = _attach_detached_superscript_footnotes(body_blocks, body_size, page_footnotes)
     body_blocks = _stitch_body_lines_into_blocks(body_blocks, body_size)
     base_x0, max_x1 = _compute_page_x_margins(body_blocks, page_w)
     flow_items = _build_interleaved_flow_items(body_blocks, figure_blocks, page_tables, reconstructed_tables)
