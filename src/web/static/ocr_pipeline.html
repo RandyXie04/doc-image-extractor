@@ -24,11 +24,10 @@
         <!-- 頂部工作流程導引列 (Workflow Stepper) -->
         <nav class="workflow-stepper-bar" aria-label="整稿工作流程導引">
             <ol class="stepper-list" id="workflowStepper">
-                <li class="step-item active" id="stepItem1" data-step="1">
+                <li class="step-item active" id="stepItem1" data-step="1" aria-current="step">
                     <span class="step-badge">1</span>
                     <div class="step-text">
                         <span class="step-title">上傳 PDF</span>
-                        <span class="step-desc" id="step1Desc">待選擇</span>
                     </div>
                 </li>
                 <li class="step-divider" aria-hidden="true"></li>
@@ -36,7 +35,6 @@
                     <span class="step-badge">2</span>
                     <div class="step-text">
                         <span class="step-title">預覽與版面確認</span>
-                        <span class="step-desc" id="step2Desc">版面裁切</span>
                     </div>
                 </li>
                 <li class="step-divider" aria-hidden="true"></li>
@@ -44,7 +42,6 @@
                     <span class="step-badge">3</span>
                     <div class="step-text">
                         <span class="step-title">範本與排版設定</span>
-                        <span class="step-desc" id="step3Desc">預設出版範本</span>
                     </div>
                 </li>
                 <li class="step-divider" aria-hidden="true"></li>
@@ -52,7 +49,6 @@
                     <span class="step-badge">4</span>
                     <div class="step-text">
                         <span class="step-title">全自動整稿與下載</span>
-                        <span class="step-desc" id="step4Desc">等待執行</span>
                     </div>
                 </li>
             </ol>
@@ -101,8 +97,7 @@
                             <div class="empty-illustration">
                                 <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
                             </div>
-                            <h3 class="empty-title" id="fileNameDisplay">點擊選擇，或將 PDF 檔案拖曳到這裡</h3>
-                            <p class="empty-subtitle">支援 .pdf</p>
+                            <h3 class="empty-title" id="fileNameDisplay">點擊或拖曳上傳 PDF</h3>
                             <input type="file" id="fileInput" name="file" accept=".pdf" style="display: none;">
                         </div>
                     </div>
@@ -170,7 +165,7 @@
                         <div class="primary-action-box" style="margin-top: 4px;">
                             <div id="preconditionAlert" class="precondition-hint">
                                 <span class="status-dot"></span>
-                                <span id="preconditionText">請先於左側上傳 PDF 檔案以啟用整稿</span>
+                                <span id="preconditionText">請先上傳 PDF</span>
                             </div>
                             <button type="submit" class="btn-primary-lg" id="submitBtn" disabled>
                                 開始全自動整稿
@@ -185,7 +180,6 @@
                         <button type="button" class="accordion-trigger" id="tierAdvancedTrigger" aria-expanded="false" aria-controls="tierAdvancedContent">
                             <div class="trigger-label">
                                 <span class="trigger-title">進階版面與裁切設定</span>
-                                <span class="trigger-summary" id="advancedSummaryText">裁切邊界 · 頁碼範圍</span>
                             </div>
                             <span class="chevron-icon" aria-hidden="true">▼</span>
                         </button>
@@ -283,8 +277,7 @@
                     <div class="inspector-accordion tier-engineer" id="tierEngineerAccordion">
                         <button type="button" class="accordion-trigger" id="tierEngineerTrigger" aria-expanded="false" aria-controls="tierEngineerContent">
                             <div class="trigger-label">
-                                <span class="trigger-title">🛠️ 工程與底層診斷設定</span>
-                                <span class="trigger-summary" id="engineerSummaryText">OCR 引擎 · 字體分析</span>
+                                <span class="trigger-title">工程與底層診斷設定</span>
                             </div>
                             <span class="chevron-icon" aria-hidden="true">▼</span>
                         </button>
@@ -340,7 +333,7 @@
 
                         <!-- 錯誤診斷與復原區域 (僅失敗時顯示) -->
                         <div id="pipelineErrorBox" class="pipeline-error-box" style="display: none;" role="alert">
-                            <div class="error-title">⚠️ 整稿任務異常中斷</div>
+                            <div class="error-title">整稿任務異常中斷</div>
                             <p id="pipelineErrorReason" class="error-reason"></p>
                         </div>
 
@@ -367,7 +360,7 @@
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                         <button type="button" class="btn btn-secondary btn-sm" id="gemmaFontSuggestBtn">
-                            ✨ Gemma 智慧建議 (8K)
+                            Gemma 智慧建議 (8K)
                         </button>
                     </div>
                 </div>
@@ -379,7 +372,7 @@
                         <thead>
                             <tr>
                                 <th style="width: 22%;">字體名稱與字級</th>
-                                <th style="width: 14%;">頻率与版面分布</th>
+                                <th style="width: 14%;">頻率與版面分布</th>
                                 <th style="width: 24%;">範例文字</th>
                                 <th style="width: 20%;">Gemma 建議與理由</th>
                                 <th style="width: 20%;">對應 Word 樣式</th>
@@ -539,62 +532,23 @@
         // 1. Workflow Stepper 管理器
         // ══════════════════════════════════════════════════════
         function updateWorkflowStepper(step, opts = {}) {
-            const steps = [
-                { id: 'stepItem1', descId: 'step1Desc' },
-                { id: 'stepItem2', descId: 'step2Desc' },
-                { id: 'stepItem3', descId: 'step3Desc' },
-                { id: 'stepItem4', descId: 'step4Desc' }
-            ];
+            const stepIds = ['stepItem1', 'stepItem2', 'stepItem3', 'stepItem4'];
 
-            steps.forEach((s, idx) => {
-                const el = document.getElementById(s.id);
+            stepIds.forEach((id, idx) => {
+                const el = document.getElementById(id);
                 if (!el) return;
                 const stepNum = idx + 1;
                 el.classList.remove('active', 'completed');
+                el.removeAttribute('aria-current');
                 if (opts.allCompleted) {
                     el.classList.add('completed');
                 } else if (stepNum < step) {
                     el.classList.add('completed');
                 } else if (stepNum === step) {
                     el.classList.add('active');
+                    el.setAttribute('aria-current', 'step');
                 }
             });
-
-            const step1Desc = document.getElementById('step1Desc');
-            const step2Desc = document.getElementById('step2Desc');
-            const step3Desc = document.getElementById('step3Desc');
-            const step4Desc = document.getElementById('step4Desc');
-
-            if (step1Desc) {
-                if (opts.step1Text !== undefined) {
-                    step1Desc.textContent = opts.step1Text;
-                } else if (currentFileId) {
-                    step1Desc.textContent = '已載入';
-                } else {
-                    step1Desc.textContent = '待選擇';
-                }
-            }
-            if (step2Desc) {
-                if (opts.step2Text !== undefined) {
-                    step2Desc.textContent = opts.step2Text;
-                } else {
-                    step2Desc.textContent = currentFileId ? '可預覽裁切' : '版面裁切';
-                }
-            }
-            if (step3Desc) {
-                step3Desc.textContent = opts.step3Text !== undefined
-                    ? opts.step3Text
-                    : (currentTemplateName ? currentTemplateName.textContent : '預設出版範本');
-            }
-            if (step4Desc) {
-                if (opts.allCompleted) {
-                    step4Desc.textContent = opts.step4Text !== undefined ? opts.step4Text : '已完成';
-                } else if (opts.step4Text !== undefined) {
-                    step4Desc.textContent = opts.step4Text;
-                } else {
-                    step4Desc.textContent = '等待執行';
-                }
-            }
         }
 
         // ══════════════════════════════════════════════════════
@@ -855,13 +809,9 @@
                 const res = await fetch('/api/get_current_template');
                 const data = await res.json();
                 currentTemplateName.textContent = data.name || '預設出版範本';
-                const step3Desc = document.getElementById('step3Desc');
-                if (step3Desc) step3Desc.textContent = currentTemplateName.textContent;
                 fetchTemplateStyles();
             } catch (err) {
                 currentTemplateName.textContent = '無法取得範本資訊';
-                const step3Desc = document.getElementById('step3Desc');
-                if (step3Desc) step3Desc.textContent = currentTemplateName.textContent;
             }
         }
 
@@ -963,13 +913,15 @@
             currentFileOrigName = file.name.replace(/\.[^/.]+$/, "");
             const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
 
-            fileNameDisplay.textContent = `${file.name} (${sizeMB} MB) 上傳解析中…`;
+            if (fileNameDisplay) {
+                fileNameDisplay.textContent = `${file.name} (${sizeMB} MB) 上傳解析中…`;
+            }
             submitBtn.disabled = true;
             analyzeFontsBtn.disabled = true;
             preconditionAlert.style.display = 'flex';
             preconditionAlert.className = 'precondition-hint';
             preconditionText.textContent = '正在上傳與解析 PDF 檔案…';
-            updateWorkflowStepper(1, { step1Text: '上傳中…' });
+            updateWorkflowStepper(1);
 
             const formData = new FormData();
             formData.append('file', file);
@@ -1028,13 +980,15 @@
                 fileBadge.style.display = 'none';
                 if (activeFileInfo) activeFileInfo.style.display = 'none';
 
-                fileNameDisplay.textContent = '點擊選擇，或將 PDF 檔案拖曳到這裡';
+                if (fileNameDisplay) {
+                    fileNameDisplay.textContent = '點擊或拖曳上傳 PDF';
+                }
                 preconditionAlert.style.display = 'flex';
                 preconditionAlert.className = 'precondition-hint';
                 preconditionText.textContent = '上傳失敗：' + err.message;
                 submitBtn.disabled = true;
                 analyzeFontsBtn.disabled = true;
-                updateWorkflowStepper(1, { step1Text: '上傳失敗' });
+                updateWorkflowStepper(1);
                 toolbox.notify('PDF 載入失敗: ' + err.message, 'error');
             }
         }
@@ -1141,7 +1095,7 @@
                 percentageText.textContent = p + '%';
                 pipelinePercentBadge.textContent = p + '%';
                 if (p < 100) {
-                    updateWorkflowStepper(4, { step4Text: '處理中 (' + p + '%)' });
+                    updateWorkflowStepper(4);
                 }
             }
             if (msg) {
@@ -1362,7 +1316,7 @@
             pipelinePercentBadge.textContent = '已取消';
             percentageText.textContent = '0%';
             progressBar.style.width = '0%';
-            updateWorkflowStepper(4, { step4Text: '已取消' });
+            updateWorkflowStepper(4);
             submitBtn.textContent = '重新執行整稿';
             restoreSubmitBtnPrimary();
             submitBtn.disabled = false;
@@ -1388,7 +1342,7 @@
             pipelineErrorBox.style.display = 'block';
             pipelineErrorReason.textContent = '異常原因：' + errMsg;
             pipelineStatusTitle.textContent = '整稿任務中斷';
-            updateWorkflowStepper(4, { step4Text: '執行中斷' });
+            updateWorkflowStepper(4);
             toolbox.notify('整稿失敗：' + errMsg, 'error');
         }
 

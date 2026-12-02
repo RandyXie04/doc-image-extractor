@@ -39,7 +39,7 @@
             height: 28px;
             border-radius: 50%;
             background: var(--surface-2);
-            color: var(--text-muted);
+            color: var(--text-hint);
             font-weight: 700;
             display: flex;
             align-items: center;
@@ -62,7 +62,25 @@
         }
         .step-tab-text span {
             font-size: 0.82rem;
-            color: var(--text-muted);
+            color: var(--text-hint);
+        }
+        details.audit-item > summary.audit-item-summary {
+            list-style: none;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            cursor: pointer;
+        }
+        details.audit-item > summary.audit-item-summary::-webkit-details-marker {
+            display: none;
+        }
+        details.audit-item > summary.audit-item-summary .audit-chevron {
+            font-size: 0.75rem;
+            color: var(--text-hint);
+            transition: transform 0.15s ease;
+        }
+        details.audit-item[open] > summary.audit-item-summary .audit-chevron {
+            transform: rotate(180deg);
         }
     </style>
 </head>
@@ -83,14 +101,12 @@
                 <div class="step-tab-num">1</div>
                 <div class="step-tab-text">
                     <strong>階段一：範本特徵學習</strong>
-                    <span>比對人工修整章節並推導排版藍圖</span>
                 </div>
             </div>
             <div class="step-tab" id="stepIndicator2">
                 <div class="step-tab-num">2</div>
                 <div class="step-tab-text">
                     <strong>階段二：全書智慧擴散</strong>
-                    <span>樣式外推與 CJK 骨架守恆驗收</span>
                 </div>
             </div>
         </div>
@@ -107,7 +123,7 @@
             <div class="grid-2" style="margin-bottom: 1rem;">
                 <div class="field">
                     <label class="field-label" for="seedFileInput">人工修整範本檔 (.docx / .md) *</label>
-                    <div class="dropzone" id="seedDropZone" style="padding: 1.5rem 1rem; margin-bottom: 0;">
+                    <div class="dropzone" id="seedDropZone" role="button" tabindex="0" aria-label="點擊或拖曳已修整 Word 範本檔" style="padding: 1.5rem 1rem; margin-bottom: 0;">
                         <p class="dropzone-title" id="seedFileLabel">點擊或拖曳已修整 Word 檔</p>
                         <p class="dropzone-sub">由「全自動整稿」產出並手動排版前 5%~10% 之檔案</p>
                         <input type="file" id="seedFileInput" accept=".docx,.md" style="display: none;">
@@ -115,7 +131,7 @@
                 </div>
                 <div class="field">
                     <label class="field-label" for="sourcePdfInput">原始 PDF 書稿 (.pdf) (可選)</label>
-                    <div class="dropzone" id="pdfDropZone" style="padding: 1.5rem 1rem; margin-bottom: 0;">
+                    <div class="dropzone" id="pdfDropZone" role="button" tabindex="0" aria-label="點擊或拖曳原始 PDF 書稿檔" style="padding: 1.5rem 1rem; margin-bottom: 0;">
                         <p class="dropzone-title" id="sourcePdfLabel">點擊或拖曳原始 PDF 檔</p>
                         <p class="dropzone-sub">用於三線表格幾何對齊與座標修補</p>
                         <input type="file" id="sourcePdfInput" accept=".pdf" style="display: none;">
@@ -261,6 +277,7 @@
             if (e.target === seedFileInput) return;
             seedFileInput.click();
         };
+        seedDropZone.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); seedFileInput.click(); } };
         seedDropZone.ondragover = (e) => { e.preventDefault(); seedDropZone.classList.add('dragover'); };
         seedDropZone.ondragleave = () => seedDropZone.classList.remove('dragover');
         seedDropZone.ondrop = (e) => {
@@ -296,6 +313,7 @@
             if (e.target === sourcePdfInput) return;
             sourcePdfInput.click();
         };
+        pdfDropZone.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); sourcePdfInput.click(); } };
         pdfDropZone.ondragover = (e) => { e.preventDefault(); pdfDropZone.classList.add('dragover'); };
         pdfDropZone.ondragleave = () => pdfDropZone.classList.remove('dragover');
         pdfDropZone.ondrop = (e) => {
@@ -357,14 +375,13 @@
             if (mode === "vlm_continuation") {
                 modelSelectRow.style.display = "block";
                 maxSectionsRow.style.display = "block";
-                vlmModelHint.style.display = "block";
-                vlmModelHint.textContent = "對照原版 PDF 頁面截圖，調度 Gemini 或 Ollama 視覺多模態模型完成全書各單元接續整稿。";
+                vlmModelHint.style.display = "none";
                 propagateBtn.textContent = "啟動多模態接續與硬性驗收";
             } else if (mode === "hybrid_ai") {
                 modelSelectRow.style.display = "block";
                 maxSectionsRow.style.display = "none";
                 vlmModelHint.style.display = "block";
-                vlmModelHint.textContent = "未命中確定性規則的模糊段落或遺失徽標單元，將以此模型呼叫進行自訂樣式與徽標推論（服務未啟將回報錯誤）。";
+                vlmModelHint.textContent = "若指定模型服務未啟動，將回報錯誤。";
                 propagateBtn.textContent = "執行混合 AI 擴散與驗收";
             } else {
                 modelSelectRow.style.display = "none";
@@ -435,7 +452,7 @@
                     : `全量整稿模式 — <span class="badge">${sourceBadge}</span>`;
 
                 const ctxHtml = data.boundary_context_text
-                    ? `<div style="margin-top: 6px; font-size: 0.84rem; color: var(--text-muted);"><strong>確認截止段落文字：</strong><div class="path-box">${toolbox.escape(data.boundary_context_text)}</div></div>`
+                    ? `<div style="margin-top: 6px; font-size: 0.84rem; color: var(--text-hint);"><strong>確認截止段落文字：</strong><div class="path-box">${toolbox.escape(data.boundary_context_text)}</div></div>`
                     : "";
                 const pdfHtml = data.has_source_pdf
                     ? `<div style="margin-top: 6px;"><strong>原始 PDF 幾何綁定：</strong>已鎖定 <span class="badge">${data.detected_tables_count || 0} 處表格結構</span></div>`
@@ -531,7 +548,7 @@
 
                 const blockedBannerHtml = isValid ? "" : `
                     <div class="alert alert-danger" role="alert" style="margin: 0.75rem 0;">
-                        <div class="alert-title">⛔ 交付閘門已阻斷完稿輸出</div>
+                        <div class="alert-title">交付閘門已阻斷完稿輸出</div>
                         檢出 ${summary.red_count || 0} 篇紅燈違規（掉字、擅自改寫、非法樣式或缺失必備徽標），系統未產出最終 Word／Markdown 完稿。請檢視下方審計明細或下載 <code>audit_report.json</code> 修正後重新執行。
                     </div>`;
 
@@ -643,7 +660,7 @@
             if (violations.length === 0 && sectionAudits.length === 0) {
                 return `
                     <div style="margin: 1rem 0; padding: 0.85rem; background: var(--success-soft); border: 1px solid var(--success); border-radius: 6px; color: var(--success); font-size: 0.9rem;">
-                        ✓ <strong>審計合格：</strong>全書章節結構、樣式規則與文字骨架 100% 守恆，未檢出任何格式脫落或異常。
+                        <strong>審計合格：</strong>全書章節結構、樣式規則與文字骨架 100% 守恆，未檢出任何格式脫落或異常。
                     </div>`;
             }
 
@@ -681,26 +698,26 @@
                     }
 
                     return `
-                        <div class="audit-item" data-light="${light}" style="margin-bottom: 6px; padding: 8px 10px; background: ${lightBg}; border: 1px solid ${lightBorder}; border-radius: 6px;">
-                            <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none'">
+                        <details class="audit-item" data-light="${light}" style="margin-bottom: 6px; padding: 8px 10px; background: ${lightBg}; border: 1px solid ${lightBorder}; border-radius: 6px;">
+                            <summary class="audit-item-summary">
                                 <div style="display:flex; align-items:center; gap:8px;">
-                                    <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${lightColor};"></span>
+                                    <span style="display:inline-block; width:10px; height:10px; border-radius:50%; background:${lightColor};" aria-hidden="true"></span>
                                     <strong style="font-size:0.88rem;">${toolbox.escape(secTitle)}</strong>
                                 </div>
                                 <div style="display:flex; align-items:center; gap:8px;">
                                     ${vBadge}
-                                    <span style="font-size:0.8rem; color:var(--text-muted);">▼</span>
+                                    <span class="audit-chevron" aria-hidden="true">▼</span>
                                 </div>
-                            </div>
-                            <div style="display:none; margin-top:6px;">
-                                <div style="font-size:0.8rem; color:var(--text-muted); display:flex; gap:16px;">
+                            </summary>
+                            <div style="margin-top:6px;">
+                                <div style="font-size:0.8rem; color:var(--text-hint); display:flex; gap:16px;">
                                     <span>字數: ${charCount}</span>
                                     <span>段落數: ${paraCount}</span>
                                 </div>
                                 ${secMsgHtml}
                                 ${violationsDetailHtml}
                             </div>
-                        </div>`;
+                        </details>`;
                 }).join('');
             } else {
                 itemsHtml = violations.map(v => {
@@ -720,7 +737,7 @@
                 <div style="margin: 1rem 0; border: 1px solid var(--border); border-radius: 8px; padding: 12px; background: var(--surface);">
                     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; flex-wrap:wrap; gap:8px;">
                         <div style="font-weight:600; font-size:0.92rem; display:flex; align-items:center; gap:6px;">
-                            <span>📋 品質審計報告檢視器 (Audit Inspector)</span>
+                            <span>品質審計報告檢視器 (Audit Inspector)</span>
                         </div>
                         <div style="display:flex; gap:4px;" id="auditFilterBtns">
                             <button type="button" class="btn btn-secondary btn-sm is-active" style="padding:2px 8px; font-size:0.75rem;" onclick="filterAuditItems('all', this)">全部</button>
@@ -744,11 +761,7 @@
             if (!container) return;
             const items = container.querySelectorAll('.audit-item');
             items.forEach(el => {
-                if (filter === 'all' || el.getAttribute('data-light') === filter) {
-                    el.style.display = 'block';
-                } else {
-                    el.style.display = 'none';
-                }
+                el.hidden = !(filter === 'all' || el.getAttribute('data-light') === filter);
             });
         }
         window.filterAuditItems = filterAuditItems;
@@ -775,7 +788,7 @@
                         </div>
                         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
                             <span class="file-chip" style="background:var(--surface-2); color:var(--text); font-weight:600;">待上傳預修範本</span>
-                            <a href="/api/pod/download/${encodeURIComponent(sessId)}/Book_seed.docx" class="btn btn-secondary btn-sm" download style="font-size:0.82rem; white-space:nowrap;">📥 下載初稿 Word</a>
+                            <a href="/api/pod/download/${encodeURIComponent(sessId)}/Book_seed.docx" class="btn btn-secondary btn-sm" download style="font-size:0.82rem; white-space:nowrap;">${toolbox.DOWNLOAD_ICON || ''}下載初稿 Word</a>
                         </div>
                     </div>`;
                 if (containerEl && containerEl.children.length > 1) {
