@@ -8,20 +8,19 @@ Tests:
 - Wave 2.3 (AUD-12, AUD-13, AUD-22, AUD-23): Cross-workbench UX closure & cancellation endpoint
 """
 
-import asyncio
-import os
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import fitz
 from PIL import Image
 
 from config import PATHS
-from src.extraction.contracts import FigureLayoutContract, validate_layout_records
-from src.scripts.book_layout_extractor import _parse_pdf_layout_flow, process_book_vector_pdf
+from src.extraction.contracts import validate_layout_records
+from src.scripts.book_layout_extractor import _parse_pdf_layout_flow
 from src.web.dependencies import get_gpu_semaphore
 
 
@@ -36,7 +35,7 @@ class TestWave2ArchitectureFixes(unittest.TestCase):
     def test_wave2_1_figure_layout_contract_conformance(self):
         """AUD-01 & AUD-09: Ensure figure layout records match FigureLayoutContract without forbidden fields."""
         pdf_path = self.temp_path / "fig_test.pdf"
-        doc = fitz.open()
+        doc: Any = fitz.open()
         page = doc.new_page(width=500, height=800)
 
         # 1. Heading
@@ -137,30 +136,37 @@ class TestWave2ArchitectureFixes(unittest.TestCase):
         self.assertTrue(task_data["zip_file"].endswith(expected_stem), f"Expected isolated zip, got {task_data['zip_file']}")
         self.assertTrue(Path(task_data["zip_file"]).exists())
 
+
+class TestWave2GpuSemaphoreProtection(unittest.IsolatedAsyncioTestCase):
     async def test_wave2_2_gpu_semaphore_protection(self):
         """AUD-06: Ensure GPU semaphore is acquired during VLM continuation in POD router."""
-        import shutil
         import uuid
         from types import SimpleNamespace
         from src.web.routers.pod_router import pod_3_propagate_and_validate
 
         sem = get_gpu_semaphore()
-        self.assertEqual(sem._value, 1)
+        self.assertFalse(sem.locked())
 
         session_id = f"test_sem_{uuid.uuid4().hex[:8]}"
         session_dir = PATHS.output_dir / "pod_workspaces" / session_id
         session_dir.mkdir(parents=True, exist_ok=True)
-        observed_values = []
+        observed_locked: list[bool] = []
 
         def fake_propagate(**kwargs):
-            observed_values.append(sem._value)
+            observed_locked.append(sem.locked())
             out_docx = session_dir / "out.docx"
             out_docx.write_bytes(b"dummy")
             report = SimpleNamespace(
                 status="GREEN",
                 is_valid=True,
+                total_sections=1,
+                passed_sections=1,
+                failed_sections=0,
+                green_count=1,
+                yellow_count=0,
+                red_count=0,
                 violations=[],
-                model_dump=lambda: {"status": "GREEN", "is_valid": True, "violations": []},
+                to_dict=lambda: {"status": "GREEN", "is_valid": True, "violations": []},
             )
             return out_docx, report, None
 
@@ -176,9 +182,10 @@ class TestWave2ArchitectureFixes(unittest.TestCase):
                     manual_boundary_anchor=None,
                     manual_boundary_idx=None,
                 )
-            self.assertEqual(res.status, "GREEN")
-            self.assertEqual(observed_values, [0])
-            self.assertEqual(sem._value, 1)
+            self.assertEqual(res.status, "success")
+            self.assertTrue(res.is_valid)
+            self.assertEqual(observed_locked, [True])
+            self.assertFalse(sem.locked())
         finally:
             shutil.rmtree(session_dir, ignore_errors=True)
 

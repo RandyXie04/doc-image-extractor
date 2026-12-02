@@ -79,3 +79,16 @@ def resolve_active_template_path(
 # Spec: ('bin/pandoc.exe', 'bin')
 def get_bundled_pandoc() -> Path:
     return get_bundle_dir() / "bin" / "pandoc.exe"
+
+
+KNOWN_DOC_EXTENSIONS: tuple[str, ...] = (".pdf", ".docx", ".doc", ".md", ".txt")
+
+
+def strip_known_doc_extension(name: str) -> str:
+    """Strip only a known document extension (.pdf/.docx/.doc/.md/.txt), preserving internal dots like '2023.4.13'."""
+    value = str(name or "").strip()
+    lowered = value.lower()
+    for ext in KNOWN_DOC_EXTENSIONS:
+        if lowered.endswith(ext) and len(value) > len(ext):
+            return value[: -len(ext)]
+    return value

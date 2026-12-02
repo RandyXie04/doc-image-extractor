@@ -26,6 +26,7 @@ from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Reque
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
+from src.utils.path_helper import strip_known_doc_extension
 from src.utils.task_queue import TaskRecord, TaskStatus, get_event_broadcaster, get_task_queue
 from src.web.dependencies import (
     CFG,
@@ -77,6 +78,19 @@ def _get_session_fonts_path(file_id: Optional[str]) -> Optional[Path]:
     if not target.is_relative_to(mappings_dir):
         raise HTTPException(status_code=400, detail="無效的 file_id")
     return target
+
+
+def _validate_output_stem(raw_stem: str) -> str:
+    """Reject path separators, traversal tokens, or empty output stems."""
+    candidate = str(raw_stem).strip()
+    if (
+        not candidate
+        or candidate in (".", "..")
+        or any(sep in candidate for sep in ("/", "\\", "..", ":"))
+        or Path(candidate).name != candidate
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+    return candidate
 
 
 def _normalize_inline_style_mapping(raw_inline: Any) -> Dict[str, str]:
@@ -370,12 +384,17 @@ async def upload_and_run_ocr(
     ai_kaiti_threshold: float = Form(0.65),
 ) -> OcrRunStartResponse:
     """Launch full-automatic OCR layout pipeline under GPU concurrency guard."""
+    normalized_orig: Optional[str] = None
+    if filename_orig is not None and filename_orig != "":
+        normalized_orig = strip_known_doc_extension(_validate_output_stem(filename_orig))
+        normalized_orig = _validate_output_stem(normalized_orig)
+
     pdf_dir = PATHS.root / "data" / "database_text"
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
     if file_id and (PATHS.input_dir / Path(file_id).name).exists():
         raw_pdf_path = PATHS.input_dir / Path(file_id).name
-        filename_stem = filename_orig or Path(file_id).stem
+        filename_stem = normalized_orig or strip_known_doc_extension(Path(file_id).name)
     elif file and file.filename:
         clean_filename = Path(file.filename).name
         ext = os.path.splitext(clean_filename)[1].lower()
@@ -383,9 +402,17 @@ async def upload_and_run_ocr(
             raise HTTPException(status_code=400, detail="僅支援 PDF 檔案格式")
         raw_pdf_path = pdf_dir / clean_filename
         await save_upload_file_safely(file, raw_pdf_path, max_mb=CFG.max_upload_size_mb)
-        filename_stem = Path(clean_filename).stem
+        filename_stem = strip_known_doc_extension(clean_filename)
     else:
         raise HTTPException(status_code=400, detail="請提供 PDF 檔案或檔案代碼")
+
+    filename_stem = _validate_output_stem(filename_stem)
+    resolved_output_dir = _resolve_ocr_output_dir().resolve()
+    if (
+        not (resolved_output_dir / f"{filename_stem}.md").resolve().is_relative_to(resolved_output_dir)
+        or not (resolved_output_dir / f"{filename_stem}.docx").resolve().is_relative_to(resolved_output_dir)
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
     session_fonts_path = _get_session_fonts_path(file_id)
     effective_fonts_json = session_fonts_path if session_fonts_path is not None else PATHS.fonts_json_path
@@ -404,15 +431,23 @@ async def upload_and_run_ocr(
     task_id = str(uuid.uuid4())
     input_pdf_path = raw_pdf_path
     if header_ratio > 0 or footer_ratio > 0 or left_ratio > 0 or right_ratio > 0 or start_page > 0 or end_page > 0:
-        cropped_pdf_path = pdf_dir / f"cropped_{filename_stem}_{task_id[:8]}.pdf"
         try:
             with fitz.open(raw_pdf_path) as doc:
                 total_pages = len(doc)
-                s_page = max(1, start_page) if start_page > 0 else 1
-                e_page = min(total_pages, end_page) if end_page > 0 else total_pages
+                if total_pages > 0:
+                    s_page = min(max(1, start_page), total_pages) if start_page > 0 else 1
+                    e_page = max(s_page, min(total_pages, end_page)) if end_page > 0 else total_pages
 
-                if s_page > 1 or e_page < total_pages:
-                    doc.select(range(s_page - 1, e_page))
+                    if s_page > 1 or e_page < total_pages:
+                        doc.select(range(s_page - 1, e_page))
+                        part_suffix = f"_part_{s_page}_to_{e_page}"
+                        if not filename_stem.endswith(part_suffix):
+                            filename_stem = _validate_output_stem(f"{filename_stem}{part_suffix}")
+                            if (
+                                not (resolved_output_dir / f"{filename_stem}.md").resolve().is_relative_to(resolved_output_dir)
+                                or not (resolved_output_dir / f"{filename_stem}.docx").resolve().is_relative_to(resolved_output_dir)
+                            ):
+                                raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
                 for page in doc:
                     if header_ratio > 0 or footer_ratio > 0 or left_ratio > 0 or right_ratio > 0:
@@ -424,8 +459,12 @@ async def upload_and_run_ocr(
                         r_r = right_ratio if right_ratio < 0.5 else (1.0 - right_ratio)
                         x_right = rect.width * (1.0 - max(0.0, min(r_r, 0.49)))
                         page.set_cropbox(fitz.Rect(x_left, y_top, x_right, y_bottom))
+
+                cropped_pdf_path = pdf_dir / f"cropped_{filename_stem}_{task_id[:8]}.pdf"
                 doc.save(cropped_pdf_path)
             input_pdf_path = cropped_pdf_path
+        except HTTPException:
+            raise
         except Exception as crop_err:
             print(f"[Warning] PDF pre-crop/page-range failed: {crop_err}")
             input_pdf_path = raw_pdf_path
@@ -501,11 +540,17 @@ async def upload_and_run_ocr(
 
                 md_file = output_dir / f"{stem}.md"
                 docx_file = output_dir / f"{stem}.docx"
+                resolved_out = output_dir.resolve()
+                if (
+                    not md_file.resolve().is_relative_to(resolved_out)
+                    or not docx_file.resolve().is_relative_to(resolved_out)
+                ):
+                    raise ValueError(f"不合法的輸出檔名: {stem!r}")
 
                 for f_path in [md_file, docx_file]:
                     if f_path.exists():
                         backup_dir.mkdir(parents=True, exist_ok=True)
-                        backup_path = backup_dir / f"{f_path.stem}_{int(time.time())}_{tid[:6]}{f_path.suffix}"
+                        backup_path = backup_dir / f"{strip_known_doc_extension(f_path.name)}_{int(time.time())}_{tid[:6]}{f_path.suffix}"
                         try:
                             shutil.move(str(f_path), str(backup_path))
                         except Exception:
@@ -709,25 +754,31 @@ async def download_ocr_result(filename_stem: str, ext: str):
     if ext not in ["docx", "md"]:
         raise HTTPException(status_code=400, detail="不支援的檔案格式")
 
+    safe_stem = _validate_output_stem(filename_stem)
     output_dir = _resolve_ocr_output_dir()
-    file_path = output_dir / f"{filename_stem}.{ext}"
+    file_path = output_dir / f"{safe_stem}.{ext}"
+    if not file_path.resolve().is_relative_to(output_dir.resolve()):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
     if not file_path.exists():
         raise HTTPException(status_code=404, detail="檔案不存在或已過期")
 
     media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if ext == "docx" else "text/markdown; charset=utf-8"
-    return FileResponse(path=str(file_path), media_type=media_type, filename=f"{filename_stem}.{ext}")
+    return FileResponse(path=str(file_path), media_type=media_type, filename=f"{safe_stem}.{ext}")
 
 
 @router.get("/api/get_markdown/{filename_stem}")
 async def get_markdown(filename_stem: str):
     """Retrieve Markdown text for outline editor inspection."""
+    safe_stem = _validate_output_stem(filename_stem)
     output_dir = _resolve_ocr_output_dir()
-    md_file = output_dir / f"{filename_stem}.md"
+    md_file = output_dir / f"{safe_stem}.md"
+    if not md_file.resolve().is_relative_to(output_dir.resolve()):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
     if not md_file.exists():
         raise HTTPException(status_code=404, detail="Markdown 檔案不存在")
     content = md_file.read_text(encoding="utf-8")
-    return {"filename_stem": filename_stem, "content": content}
+    return {"filename_stem": safe_stem, "content": content}
 
 
 async def _parse_rebuild_request(request: Request) -> MarkdownRebuildRequest:

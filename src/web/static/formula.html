@@ -208,7 +208,7 @@
             statusDiv.innerHTML = '';
 
             currentFileName = file.name;
-            currentFileOrigName = file.name.replace(/\.[^/.]+$/, "");
+            currentFileOrigName = file.name.replace(/\.(?:pdf|docx|doc|md|txt)$/i, "");
             const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
             fileNameDisplay.innerHTML = `<span class="file-chip"><strong>${toolbox.escape(file.name)}</strong><small>上傳中 (${sizeMB} MB)…</small></span>`;
             submitBtn.disabled = true;

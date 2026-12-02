@@ -27,6 +27,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageDraw
 
 from src.core_agent import PDFConversionAgent
+from src.utils.path_helper import strip_known_doc_extension
 from src.utils.task_queue import TaskRecord, TaskStatus, get_task_queue
 from src.web.dependencies import (
     CFG,
@@ -328,7 +329,7 @@ async def upload_file(file: UploadFile = File(...)):
             file_path.unlink(missing_ok=True)
         raise HTTPException(status_code=400, detail=f"無法解析此 PDF 檔案: {e}")
 
-    orig_name = Path(file.filename).stem if file.filename else "已轉檔"
+    orig_name = strip_known_doc_extension(Path(file.filename).name) if file.filename else "已轉檔"
     orig_filename = file.filename or "已轉檔.pdf"
     return {
         "file_id": file_id,
@@ -490,7 +491,7 @@ async def start_process(
     queue.enqueue(
         TaskRecord(
             task_id=task_id,
-            stem=orig_name or Path(file_id).stem,
+            stem=strip_known_doc_extension(orig_name) if orig_name else strip_known_doc_extension(Path(file_id).name),
             status=TaskStatus.QUEUED.value,
             progress=0,
             message="排隊中，等待 GPU 資源釋放...",

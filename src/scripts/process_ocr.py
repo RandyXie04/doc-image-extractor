@@ -22,6 +22,7 @@ if str(root_dir) not in sys.path:
 
 from config import PATHS
 from src.extraction.contracts import MISSING_GLYPH_TOKEN, RARE_CHAR_CONF_THRESHOLD
+from src.utils.path_helper import strip_known_doc_extension
 from src.extraction.citation_and_footnote_utils import (
     has_ocr_marker_match_in_block,
     is_citation_continuation_marker,
@@ -2901,9 +2902,9 @@ def _resolve_safe_output_stem(raw_stem: str | None, pdf_path: str, output_dir: s
         candidate = str(raw_stem).strip()
         if not candidate or "/" in candidate or "\\" in candidate or ".." in candidate or candidate in (".", ".."):
             raise ValueError(f"不合法的輸出檔名 (output_stem): {raw_stem!r}")
-        out_stem = Path(candidate).name
+        out_stem = strip_known_doc_extension(Path(candidate).name)
     else:
-        out_stem = Path(pdf_path).stem
+        out_stem = strip_known_doc_extension(Path(pdf_path).name)
     if not out_stem or out_stem in (".", "..") or "/" in out_stem or "\\" in out_stem:
         raise ValueError(f"不合法的輸出檔名 (output_stem): {out_stem!r}")
 

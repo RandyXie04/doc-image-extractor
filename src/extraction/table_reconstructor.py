@@ -1601,14 +1601,14 @@ def detect_three_line_table_regions(
         if _has_vertical_borders(v_segments, x0, y0, x1, y1):
             continue
 
-        if bordered_bboxes:
+        if resolved_bordered_bboxes:
             cand_area = max((cand_bbox[2] - cand_bbox[0]) * (cand_bbox[3] - cand_bbox[1]), 1.0)
-            union_ov = rect_union_intersection_area(cand_bbox, bordered_bboxes)
+            union_ov = rect_union_intersection_area(cand_bbox, resolved_bordered_bboxes)
             if union_ov / cand_area > 0.30:
                 continue
             if any(
                 rect_union_intersection_area(bb, [cand_bbox]) / max((bb[2] - bb[0]) * (bb[3] - bb[1]), 1.0) > 0.30
-                for bb in bordered_bboxes
+                for bb in resolved_bordered_bboxes
             ):
                 continue
 

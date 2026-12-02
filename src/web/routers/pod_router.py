@@ -10,6 +10,7 @@ Heavy CPU/PDF extraction and VLM inference run in dedicated threadpool tasks to 
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from src.pod_studio.pod_service import (
 from src.pod_studio.section_ast import ParagraphUnit, SectionAST, SectionUnit
 from src.pod_studio.vlm_continuation_engine import SecureVLMContinuationEngine
 from src.scripts.pdf_engine_dispatcher import is_vector_pdf
+from src.utils.path_helper import strip_known_doc_extension
 from src.web.dependencies import CFG, PATHS, get_gpu_semaphore, save_upload_file_safely
 from src.web.schemas import (
     PodAuditSummary,
@@ -244,6 +246,34 @@ def _build_ast_for_non_vector(
     return 0
 
 
+def _validate_filename_stem(raw_stem: str) -> str:
+    """Validate filename_stem against path traversal and resolve clean stem within PATHS.output_dir."""
+    candidate = str(raw_stem).strip()
+    if (
+        not candidate
+        or candidate in (".", "..")
+        or any(sep in candidate for sep in ("/", "\\", "..", ":"))
+        or Path(candidate).name != candidate
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+
+    clean_stem = strip_known_doc_extension(candidate)
+    if (
+        not clean_stem
+        or clean_stem in (".", "..")
+        or any(sep in clean_stem for sep in ("/", "\\", "..", ":"))
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+
+    resolved_out = PATHS.output_dir.resolve()
+    docx_target = (resolved_out / f"{clean_stem}.docx").resolve()
+    images_target = (resolved_out / "images" / clean_stem).resolve()
+    if not docx_target.is_relative_to(resolved_out) or not images_target.is_relative_to(resolved_out):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+
+    return clean_stem
+
+
 @router.post("/api/pod/handoff_from_ocr", response_model=PodHandoffResponse)
 async def pod_handoff_from_ocr(
     filename_stem: str = Form(...),
@@ -253,7 +283,7 @@ async def pod_handoff_from_ocr(
     主流程無縫串接：由全自動整稿（第 1 步）完成後，一鍵建立 POD 工作區（第 2 步）。
     自動移轉產出 Word (Book_seed.docx) 與原始 PDF (source_book.pdf)，免去使用者重複手動下載與上傳。
     """
-    clean_stem = Path(filename_stem).stem
+    clean_stem = _validate_filename_stem(filename_stem)
     session_id = f"pod_{uuid.uuid4().hex[:12]}"
     session_dir = PATHS.output_dir / "pod_workspaces" / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -271,13 +301,17 @@ async def pod_handoff_from_ocr(
     if candidate_md.exists() and candidate_md.is_file():
         shutil.copy2(candidate_md, session_dir / "Book_raw.md")
 
-    for candidate_img_dir in (
-        PATHS.output_dir / f"{clean_stem}_images",
-        PATHS.output_dir / clean_stem / "images",
-    ):
-        if candidate_img_dir.exists() and candidate_img_dir.is_dir():
-            shutil.copytree(candidate_img_dir, session_dir / "images", dirs_exist_ok=True)
-            break
+    nested_img_dir = PATHS.output_dir / "images" / clean_stem
+    if nested_img_dir.exists() and nested_img_dir.is_dir():
+        shutil.copytree(nested_img_dir, session_dir / "images" / clean_stem, dirs_exist_ok=True)
+    else:
+        for candidate_img_dir in (
+            PATHS.output_dir / f"{clean_stem}_images",
+            PATHS.output_dir / clean_stem / "images",
+        ):
+            if candidate_img_dir.exists() and candidate_img_dir.is_dir():
+                shutil.copytree(candidate_img_dir, session_dir / "images", dirs_exist_ok=True)
+                break
 
     target_pdf_name = ""
     candidate_pdfs: list[Path] = []
@@ -315,7 +349,7 @@ async def pod_handoff_from_ocr(
         PATHS.root / "data" / "database_text" / f"{clean_stem}.pdf",
         PATHS.input_dir / f"{clean_stem}.pdf",
     ])
-    for p in PATHS.input_dir.glob(f"*{clean_stem}*.pdf"):
+    for p in PATHS.input_dir.glob(f"*{glob.escape(clean_stem)}*.pdf"):
         candidate_pdfs.append(p)
 
     for c_pdf in candidate_pdfs:

@@ -22,6 +22,17 @@ from typing import Any, Optional
 
 from src.extraction.contracts import MISSING_GLYPH_TOKEN
 
+try:
+    from src.utils.path_helper import strip_known_doc_extension
+except ImportError:
+    def strip_known_doc_extension(name: str) -> str:
+        value = str(name or "").strip()
+        lowered = value.lower()
+        for ext in (".pdf", ".docx", ".doc", ".md", ".txt"):
+            if lowered.endswith(ext) and len(value) > len(ext):
+                return value[: -len(ext)]
+        return value
+
 
 def load_correction_dict(data_dir: str) -> dict:
     """載入標點規則／舊相容字典路徑（漢字替換已停用）。"""
@@ -373,7 +384,7 @@ def postprocess_ocr_markdown(
     report_path = None
     json_report_path = None
     if output_dir:
-        stem = Path(pdf_name).stem if pdf_name else ""
+        stem = strip_known_doc_extension(Path(pdf_name).name) if pdf_name else ""
         report_filename = f"{stem}_rare_char_review.txt" if stem else "rare_char_review_report.txt"
         json_filename = f"{stem}_rare_char_review.json" if stem else "rare_char_review.json"
         report_path = os.path.join(output_dir, report_filename)
