@@ -74,14 +74,15 @@ def get_torch_accelerator():
             dev_name = torch.cuda.get_device_name(0)
             props = torch.cuda.get_device_properties(0)
             vram_gb = round(props.total_memory / (1024**3), 1)
+            low_vram = props.total_memory <= int(8.5 * (1024**3))
             return {
                 "device": "cuda",
                 "name": "CUDA",
                 "device_name": dev_name,
                 "vram_gb": vram_gb,
                 "is_accelerated": True,
-                "batch_size_rec": 16,
-                "batch_size_det": 16
+                "batch_size_rec": 8 if low_vram else 16,
+                "batch_size_det": 4 if low_vram else 16
             }
     except Exception:
         pass
@@ -200,6 +201,9 @@ def get_ocr_accelerator_config():
     try:
         import torch
         if torch.cuda.is_available():
+            props = torch.cuda.get_device_properties(0)
+            if props.total_memory <= int(8.5 * (1024**3)):
+                return "cuda", 8, 4
             return "cuda", 16, 16
     except Exception:
         pass

@@ -37,12 +37,14 @@ from src.extraction.citation_and_footnote_utils import (
 _device: str = "cpu"
 _rec_batch: int = 2
 _det_batch: int = 2
+_layout_batch: int = 2
 _ACCELERATOR_CONFIGURED = False
 
 def _ensure_accelerator_configured() -> tuple[str, int, int]:
-    global _device, _rec_batch, _det_batch, _ACCELERATOR_CONFIGURED
+    global _device, _rec_batch, _det_batch, _layout_batch, _ACCELERATOR_CONFIGURED
     if _ACCELERATOR_CONFIGURED:
         return _device, _rec_batch, _det_batch
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
     try:
         from src.scripts.hardware_probe import get_ocr_accelerator_config
         _device, _rec_batch, _det_batch = get_ocr_accelerator_config()
@@ -50,21 +52,39 @@ def _ensure_accelerator_configured() -> tuple[str, int, int]:
         try:
             import torch
             if torch.cuda.is_available():
-                _device, _rec_batch, _det_batch = "cuda", 16, 16
+                _device, _rec_batch, _det_batch = "cuda", 8, 4
             else:
                 _device, _rec_batch, _det_batch = "cpu", 2, 2
         except Exception:
             _device, _rec_batch, _det_batch = "cpu", 2, 2
 
+    if _device == "cuda":
+        try:
+            import torch
+            total_vram = torch.cuda.get_device_properties(0).total_memory
+            if total_vram <= int(8.5 * (1024**3)):
+                _rec_batch = min(_rec_batch, 8)
+                _det_batch = min(_det_batch, 4)
+                _layout_batch = 4
+            else:
+                _layout_batch = 8
+        except Exception:
+            _rec_batch = min(_rec_batch, 8)
+            _det_batch = min(_det_batch, 4)
+            _layout_batch = 4
+    else:
+        _layout_batch = 2
+
     os.environ["TORCH_DEVICE"] = _device
     os.environ["RECOGNITION_BATCH_SIZE"] = str(_rec_batch)
     os.environ["DETECTOR_BATCH_SIZE"] = str(_det_batch)
+    os.environ["LAYOUT_BATCH_SIZE"] = str(_layout_batch)
     _ACCELERATOR_CONFIGURED = True
     return _device, _rec_batch, _det_batch
 
 DEFAULT_GEMMA_MODEL = os.getenv("AI_LAYOUT_MODEL", "gemma4:e4b")
 
-_HALLUCINATION_REPEAT_RE = re.compile(r'([^\n]{1,10}?)\1{5,}')
+_HALLUCINATION_REPEAT_RE = re.compile(r'([^\n\s|.\-—…_]{1,10}?)\1{5,}')
 _FOOTNOTE_PREFIX_RE = re.compile(
     r'^\s*(?:'
     r'[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]|'
@@ -311,9 +331,46 @@ class _SuryaDecoderConfidenceCapture:
         self._active: dict[str, Any] | None = None
 
     def _flush_active(self) -> None:
-        if self._active is not None:
-            self.completed_batches.append(self._active["steps"])
-            self._active = None
+        if self._active is None:
+            return
+        real_batch = int(self._active["real_batch"])
+        pred_tensors: list[Any] = self._active["pred_ids"]
+        top_id_tensors: list[Any] = self._active["top_ids"]
+        top_prob_tensors: list[Any] = self._active["top_probs"]
+        batch_steps: list[list[tuple[int, list[int], list[float]]]] = [[] for _ in range(real_batch)]
+
+        if pred_tensors:
+            try:
+                import torch
+                if len({tuple(t.shape) for t in pred_tensors}) == 1:
+                    pred_rows = torch.stack(pred_tensors, dim=0).cpu().tolist()
+                    top_ids_rows = torch.stack(top_id_tensors, dim=0).cpu().tolist()
+                    top_probs_rows = torch.stack(top_prob_tensors, dim=0).cpu().tolist()
+                else:
+                    pred_rows = [t.cpu().tolist() for t in pred_tensors]
+                    top_ids_rows = [t.cpu().tolist() for t in top_id_tensors]
+                    top_probs_rows = [t.cpu().tolist() for t in top_prob_tensors]
+            except ImportError:
+                pred_rows = [t.tolist() for t in pred_tensors]
+                top_ids_rows = [t.tolist() for t in top_id_tensors]
+                top_probs_rows = [t.tolist() for t in top_prob_tensors]
+
+            done = [False] * real_batch
+            for p_row, id_row, pr_row in zip(pred_rows, top_ids_rows, top_probs_rows):
+                row_b = min(real_batch, len(p_row))
+                for j in range(row_b):
+                    if done[j]:
+                        continue
+                    tid = int(p_row[j])
+                    if tid == self.eos_id or tid == self.pad_id:
+                        done[j] = True
+                        continue
+                    batch_steps[j].append(
+                        (tid, [int(x) for x in id_row[j]], [float(p) for p in pr_row[j]])
+                    )
+
+        self.completed_batches.append(batch_steps)
+        self._active = None
 
     def hook(self, _module: Any, args: Any, kwargs: Any, output: Any) -> None:
         try:
@@ -347,27 +404,23 @@ class _SuryaDecoderConfidenceCapture:
             real_batch = min(real_batch, int(logits.shape[0]))
             self._active = {
                 "real_batch": real_batch,
-                "done": [False] * real_batch,
-                "steps": [[] for _ in range(real_batch)],
+                "pred_ids": [],
+                "top_ids": [],
+                "top_probs": [],
             }
 
-        real_batch = min(int(self._active["real_batch"]), int(logits.shape[0]))
-        step_logits = logits[:real_batch, -1, :] if logits.ndim >= 3 else logits[:real_batch, :]
-        probs = torch.softmax(step_logits.float(), dim=-1)
-        top_k = min(5, int(probs.shape[-1]))
-        top_probs, top_ids = torch.topk(probs, k=top_k, dim=-1)
-        pred_ids = torch.argmax(step_logits, dim=-1)
-
-        for j in range(real_batch):
-            if self._active["done"][j]:
-                continue
-            tid = int(pred_ids[j].item())
-            if tid == self.eos_id or tid == self.pad_id:
-                self._active["done"][j] = True
-                continue
-            self._active["steps"][j].append(
-                (tid, [int(x) for x in top_ids[j].tolist()], [float(p) for p in top_probs[j].tolist()])
-            )
+        with torch.inference_mode():
+            real_batch = min(int(self._active["real_batch"]), int(logits.shape[0]))
+            step_logits = (logits[:real_batch, -1, :] if logits.ndim >= 3 else logits[:real_batch, :]).detach()
+            step_logits_f = step_logits.float()
+            top_k = min(5, int(step_logits_f.shape[-1]))
+            top_vals, top_ids = torch.topk(step_logits_f, k=top_k, dim=-1)
+            lse = torch.logsumexp(step_logits_f, dim=-1, keepdim=True)
+            top_probs = torch.exp(top_vals - lse)
+            pred_ids = top_ids[:, 0]
+            self._active["pred_ids"].append(pred_ids)
+            self._active["top_ids"].append(top_ids)
+            self._active["top_probs"].append(top_probs)
 
     def extract_decoded_sequences(self) -> list[tuple[str, list[float]]]:
         self._flush_active()
@@ -1479,11 +1532,12 @@ def _get_ocr_marker_type(m_str: str) -> str:
 
 def _resolve_ocr_marker_number(marker_str: str) -> int:
     _ensure_detectors_loaded()
-    if MarkerDetector:
-        if marker_str and marker_str[0] in MarkerDetector.CIRCLED_NUMBERS:
-            return MarkerDetector.CIRCLED_NUMBERS.index(marker_str[0]) + 1
-        if all(c in MarkerDetector.SUPERSCRIPT_DIGITS for c in marker_str if c):
-            return int("".join(str(MarkerDetector.SUPERSCRIPT_DIGITS.index(c)) for c in marker_str))
+    md_cls = globals().get("MarkerDetector")
+    if md_cls:
+        if marker_str and marker_str[0] in md_cls.CIRCLED_NUMBERS:
+            return md_cls.CIRCLED_NUMBERS.index(marker_str[0]) + 1
+        if all(c in md_cls.SUPERSCRIPT_DIGITS for c in marker_str if c):
+            return int("".join(str(md_cls.SUPERSCRIPT_DIGITS.index(c)) for c in marker_str))
     alpha_m = re.search(r'[a-zA-Z]', marker_str)
     if alpha_m:
         return ord(alpha_m.group(0).lower()) - ord('a') + 1
@@ -1676,6 +1730,8 @@ def _render_ocr_body_blocks(blocks_with_idx: list[dict]) -> list[dict]:
 def _classify_ocr_footnote_entry(
     entry: dict, initial_body_texts: list[str], page_num: int, audit_records: list
 ) -> bool:
+    _ensure_detectors_loaded()
+    md_cls = globals().get("MarkerDetector")
     fn_id = entry["id"]
     marker_str = entry["raw_marker"]
     content = entry["content"]
@@ -1685,7 +1741,7 @@ def _classify_ocr_footnote_entry(
             marker_str,
             fn_id,
             prev_context=initial_body_texts[b_idx - 1].rstrip() if b_idx > 0 else "",
-            marker_detector=MarkerDetector,
+            marker_detector=md_cls,
         )
         for b_idx, b_txt in enumerate(initial_body_texts)
     )
@@ -1746,6 +1802,7 @@ def _resolve_ocr_candidate_footnotes(
 def _replace_ocr_footnote_in_item(
     p_item: dict, marker_str: str, fn_id: int, fn_ref_tag: str, prev_context: str
 ) -> bool:
+    _ensure_detectors_loaded()
     new_md, replaced = try_replace_primary_marker(
         p_item["md"],
         marker_str,
@@ -1757,9 +1814,10 @@ def _replace_ocr_footnote_in_item(
     if replaced:
         p_item["md"] = new_md
         return True
-    if not MarkerDetector:
+    md_cls = globals().get("MarkerDetector")
+    if not md_cls:
         return False
-    for d in MarkerDetector.detect(p_item["md"], "auto"):
+    for d in md_cls.detect(p_item["md"], "auto"):
         if d.number == fn_id:
             p_item["md"] = p_item["md"][:d.start_char] + fn_ref_tag + p_item["md"][d.end_char:]
             return True
@@ -2158,17 +2216,50 @@ def _configure_local_surya_checkpoints() -> None:
 
 
 def _sync_surya_settings() -> None:
-    """Sync Surya settings checkpoints and disable vertical layout slicing for 150 DPI pages."""
-    if settings is None:
+    """Sync Surya settings checkpoints, accelerator/batch limits, and disable vertical layout slicing for 150 DPI pages."""
+    _ensure_accelerator_configured()
+    _ensure_surya_loaded()
+    surya_settings = globals().get("settings")
+    if surya_settings is None:
         return
     if os.environ.get("RECOGNITION_MODEL_CHECKPOINT"):
-        settings.RECOGNITION_MODEL_CHECKPOINT = os.environ["RECOGNITION_MODEL_CHECKPOINT"]
+        surya_settings.RECOGNITION_MODEL_CHECKPOINT = os.environ["RECOGNITION_MODEL_CHECKPOINT"]
     if os.environ.get("LAYOUT_MODEL_CHECKPOINT"):
-        settings.LAYOUT_MODEL_CHECKPOINT = os.environ["LAYOUT_MODEL_CHECKPOINT"]
+        surya_settings.LAYOUT_MODEL_CHECKPOINT = os.environ["LAYOUT_MODEL_CHECKPOINT"]
     if os.environ.get("DETECTOR_MODEL_CHECKPOINT"):
-        settings.DETECTOR_MODEL_CHECKPOINT = os.environ["DETECTOR_MODEL_CHECKPOINT"]
-    settings.LAYOUT_SLICE_MIN = {"height": 4000, "width": 4000}
-    settings.LAYOUT_SLICE_SIZE = {"height": 3000, "width": 3000}
+        surya_settings.DETECTOR_MODEL_CHECKPOINT = os.environ["DETECTOR_MODEL_CHECKPOINT"]
+    surya_settings.TORCH_DEVICE = _device
+    surya_settings.RECOGNITION_BATCH_SIZE = _rec_batch
+    surya_settings.DETECTOR_BATCH_SIZE = _det_batch
+    surya_settings.LAYOUT_BATCH_SIZE = _layout_batch
+    surya_settings.LAYOUT_SLICE_MIN = {"height": 4000, "width": 4000}
+    surya_settings.LAYOUT_SLICE_SIZE = {"height": 3000, "width": 3000}
+
+
+def _resolve_surya_device_dtype() -> tuple[str, Any]:
+    """Return explicit (device, torch.dtype) for Surya loaders, bypassing import-time settings defaults."""
+    _ensure_accelerator_configured()
+    try:
+        import torch
+        dtype = torch.float16 if _device == "cuda" else torch.float32
+        return _device, dtype
+    except Exception:
+        return _device, None
+
+
+def _call_surya_loader(loader_fn: Any, checkpoint: str | None, device: str, dtype: Any) -> Any:
+    """Invoke a Surya model loader with explicit device/dtype and safe mock fallback."""
+    kwargs: dict[str, Any] = {"device": device}
+    if dtype is not None:
+        kwargs["dtype"] = dtype
+    if checkpoint:
+        kwargs["checkpoint"] = checkpoint
+    try:
+        return loader_fn(**kwargs)
+    except TypeError:
+        if checkpoint:
+            return loader_fn(checkpoint=checkpoint)
+        return loader_fn()
 
 
 def _apply_surya_runtime_patches() -> None:
@@ -2217,16 +2308,66 @@ def _run_phase_a_layout_det_macro_batch(
     fitz_mod: Any,
     image_cls: Any,
 ) -> list[dict[str, Any]]:
-    """Run 150 DPI layout + text-line detection for one macro-batch and unload models."""
-    layout_ckpt = settings.LAYOUT_MODEL_CHECKPOINT if settings is not None else None
-    layout_model = load_layout_model(checkpoint=layout_ckpt) if layout_ckpt else load_layout_model()
-    layout_processor = load_layout_processor()
+    """Run serialized Stage 1 (Layout) and Stage 2 (Det + Tables + Reconcile) at 150 DPI without cross-stage image caching."""
+    surya_settings = globals().get("settings")
+    dev, dtype = _resolve_surya_device_dtype()
 
+    # ── Stage 1: Layout Detection Only (load -> infer -> release) ──
+    layout_ckpt = surya_settings.LAYOUT_MODEL_CHECKPOINT if surya_settings is not None else None
+    layout_model = _call_surya_loader(load_layout_model, layout_ckpt, dev, dtype)
+    layout_processor = load_layout_processor()
+    stage1_layouts: dict[int, tuple[float, float, list[dict[str, Any]]]] = {}
+
+    try:
+        for chunk_start in range(macro_start, macro_end, chunk_size):
+            chunk_end = min(chunk_start + chunk_size, macro_end)
+            chunk_imgs_150: list[Any] = []
+            try:
+                for p_idx in range(chunk_start, chunk_end):
+                    p_doc_page: Any = doc[p_idx]
+                    pix = p_doc_page.get_pixmap(dpi=150)
+                    chunk_imgs_150.append(image_cls.frombytes("RGB", (pix.width, pix.height), pix.samples))
+                    del pix
+
+                pct = 20 + int(12 * (chunk_start / max(1, total_pages)))
+                print(json.dumps({"progress": pct, "message": f"[INFO] [Phase A-1: 版面區塊偵測] 正在處理第 {chunk_start + 1}~{chunk_end} 頁 (共 {total_pages} 頁)..."}))
+                sys.stdout.flush()
+
+                chunk_layouts = batch_layout_detection(
+                    chunk_imgs_150, layout_model, layout_processor, batch_size=_layout_batch
+                )
+                for offset, (img_150, layout_res) in enumerate(zip(chunk_imgs_150, chunk_layouts)):
+                    page_idx = chunk_start + offset
+                    raw_boxes = list(getattr(layout_res, "bboxes", []) or [])
+                    light_boxes: list[dict[str, Any]] = []
+                    for raw_box in raw_boxes:
+                        bb = _extract_bbox_from_item(raw_box)
+                        if bb is None:
+                            continue
+                        if isinstance(raw_box, dict):
+                            raw_lbl = str(raw_box.get("label") or raw_box.get("original_label") or "text")
+                        else:
+                            lbl_attr = getattr(raw_box, "label", None)
+                            raw_lbl = lbl_attr if isinstance(lbl_attr, str) else "text"
+                        light_boxes.append({"bbox": bb, "label": raw_lbl})
+                    stage1_layouts[page_idx] = (float(img_150.width), float(img_150.height), light_boxes)
+            finally:
+                for c_img in chunk_imgs_150:
+                    try:
+                        c_img.close()
+                    except Exception:
+                        pass
+                chunk_imgs_150.clear()
+    finally:
+        del layout_model, layout_processor
+        _release_vram_cache()
+
+    # ── Stage 2: Text-Line Detection + Table/Vector Reconcile ──
     det_model: Any = None
     det_processor: Any = None
     if load_det_model is not None and load_det_processor is not None and batch_text_detection is not None:
-        det_ckpt = settings.DETECTOR_MODEL_CHECKPOINT if settings is not None else None
-        det_model = load_det_model(checkpoint=det_ckpt) if det_ckpt else load_det_model()
+        det_ckpt = surya_settings.DETECTOR_MODEL_CHECKPOINT if surya_settings is not None else None
+        det_model = _call_surya_loader(load_det_model, det_ckpt, dev, dtype)
         det_processor = load_det_processor(checkpoint=det_ckpt) if det_ckpt else load_det_processor()
 
     macro_page_records: list[dict[str, Any]] = []
@@ -2250,28 +2391,31 @@ def _run_phase_a_layout_det_macro_batch(
     try:
         for chunk_start in range(macro_start, macro_end, chunk_size):
             chunk_end = min(chunk_start + chunk_size, macro_end)
-            chunk_imgs_150: list[Any] = []
+            chunk_imgs_150 = []
             try:
                 for p_idx in range(chunk_start, chunk_end):
-                    p_doc_page: Any = doc[p_idx]
+                    p_doc_page = doc[p_idx]
                     pix = p_doc_page.get_pixmap(dpi=150)
                     chunk_imgs_150.append(image_cls.frombytes("RGB", (pix.width, pix.height), pix.samples))
+                    del pix
 
-                pct = 20 + int(25 * (chunk_start / max(1, total_pages)))
-                print(json.dumps({"progress": pct, "message": f"[INFO] [Phase A: 版面與文字行偵測] 正在處理第 {chunk_start + 1}~{chunk_end} 頁 (共 {total_pages} 頁)..."}))
+                pct = 32 + int(13 * (chunk_start / max(1, total_pages)))
+                print(json.dumps({"progress": pct, "message": f"[INFO] [Phase A-2: 文字行偵測與對帳] 正在處理第 {chunk_start + 1}~{chunk_end} 頁 (共 {total_pages} 頁)..."}))
                 sys.stdout.flush()
 
-                chunk_layouts = batch_layout_detection(chunk_imgs_150, layout_model, layout_processor)
                 if det_model is not None and det_processor is not None and batch_text_detection is not None:
                     chunk_dets = batch_text_detection(chunk_imgs_150, det_model, det_processor, batch_size=_det_batch)
                 else:
                     chunk_dets = [None] * len(chunk_imgs_150)
 
-                for offset, (img_150, layout_res, det_res) in enumerate(zip(chunk_imgs_150, chunk_layouts, chunk_dets)):
+                for offset, (img_150, det_res) in enumerate(zip(chunk_imgs_150, chunk_dets)):
                     page_idx = chunk_start + offset
                     p_page: Any = doc[page_idx]
-                    sx = float(img_150.width) / max(1.0, float(p_page.rect.width))
-                    sy = float(img_150.height) / max(1.0, float(p_page.rect.height))
+                    img_w, img_h, layout_bboxes = stage1_layouts.pop(
+                        page_idx, (float(img_150.width), float(img_150.height), [])
+                    )
+                    sx = img_w / max(1.0, float(p_page.rect.width))
+                    sy = img_h / max(1.0, float(p_page.rect.height))
 
                     table_zones_150: list[dict[str, Any]] = []
                     bordered_pdf_bboxes: list[tuple[float, float, float, float]] = []
@@ -2328,7 +2472,9 @@ def _run_phase_a_layout_det_macro_batch(
                     page_3line_tables = []
                     if extract_reconstructed_tables_from_page is not None:
                         try:
-                            page_3line_tables = extract_reconstructed_tables_from_page(p_page)
+                            page_3line_tables = extract_reconstructed_tables_from_page(
+                                p_page, bordered_bboxes=bordered_pdf_bboxes
+                            )
                         except Exception:
                             page_3line_tables = []
                     for rtbl in page_3line_tables:
@@ -2360,7 +2506,6 @@ def _run_phase_a_layout_det_macro_batch(
                     except Exception:
                         pass
 
-                    layout_bboxes = list(getattr(layout_res, "bboxes", []) or [])
                     det_bboxes = list(getattr(det_res, "bboxes", []) or []) if det_res is not None else []
                     vec_text_lookup: dict[int, str] = {}
                     for idx, box in enumerate(layout_bboxes):
@@ -2380,16 +2525,16 @@ def _run_phase_a_layout_det_macro_batch(
                     reconciled_blocks = _reconcile_layout_and_det_lines(
                         layout_bboxes=layout_bboxes,
                         det_bboxes=det_bboxes,
-                        page_w=float(img_150.width),
-                        page_h=float(img_150.height),
+                        page_w=img_w,
+                        page_h=img_h,
                         image_rects_150=image_rects_150,
                         table_zones_150=table_zones_150,
                         vec_text_lookup=vec_text_lookup,
                     )
                     macro_page_records.append({
                         "page_idx": page_idx,
-                        "img_150_w": float(img_150.width),
-                        "img_150_h": float(img_150.height),
+                        "img_150_w": img_w,
+                        "img_150_h": img_h,
                         "blocks": reconciled_blocks,
                     })
             finally:
@@ -2399,9 +2544,7 @@ def _run_phase_a_layout_det_macro_batch(
                     except Exception:
                         pass
                 chunk_imgs_150.clear()
-                _release_vram_cache()
     finally:
-        del layout_model, layout_processor
         if det_model is not None:
             del det_model
         if det_processor is not None:
@@ -2419,6 +2562,8 @@ def _block_needs_ocr(blk: dict[str, Any]) -> bool:
 def _finalize_page_blocks(rec_item: dict[str, Any]) -> dict[str, Any]:
     blocks = rec_item["blocks"]
     for blk in blocks:
+        if str(blk.get("original_label", "")).lower() == "table":
+            continue
         cleaned = _clean_hallucinations(str(blk.get("surya_text", "")))
         blk["surya_text"] = cleaned
         if not cleaned and "ocr_line_slices" in blk:
@@ -2448,8 +2593,10 @@ def _run_phase_b_rec_macro_batch(
     if not any_needs_ocr:
         return [_finalize_page_blocks(rec) for rec in macro_page_records]
 
-    rec_ckpt = settings.RECOGNITION_MODEL_CHECKPOINT if settings is not None else None
-    rec_model = load_rec_model(checkpoint=rec_ckpt) if rec_ckpt else load_rec_model()
+    surya_settings = globals().get("settings")
+    dev, dtype = _resolve_surya_device_dtype()
+    rec_ckpt = surya_settings.RECOGNITION_MODEL_CHECKPOINT if surya_settings is not None else None
+    rec_model = _call_surya_loader(load_rec_model, rec_ckpt, dev, dtype)
     rec_processor = load_rec_processor()
     results: list[dict[str, Any]] = []
 
@@ -2466,7 +2613,6 @@ def _run_phase_b_rec_macro_batch(
             ocr_slice_tasks: list[tuple[int, int, int]] = []
             all_slices_to_rec: list[Any] = []
             all_slice_bboxes_pdf: list[list[float]] = []
-            opened_200_imgs: list[Any] = []
 
             try:
                 for p_off, rec_item in enumerate(sub_records):
@@ -2476,76 +2622,81 @@ def _run_phase_b_rec_macro_batch(
                     p_doc_page: Any = doc[rec_item["page_idx"]]
                     pix_200 = p_doc_page.get_pixmap(dpi=200)
                     img_200 = image_cls.frombytes("RGB", (pix_200.width, pix_200.height), pix_200.samples)
-                    opened_200_imgs.append(img_200)
+                    try:
+                        sx_200 = float(img_200.width) / max(1.0, float(rec_item["img_150_w"]))
+                        sy_200 = float(img_200.height) / max(1.0, float(rec_item["img_150_h"]))
+                        page_rect = getattr(p_doc_page, "rect", None)
+                        rx0 = float(getattr(page_rect, "x0", 0.0))
+                        ry0 = float(getattr(page_rect, "y0", 0.0))
+                        page_w_pdf = max(1.0, float(getattr(page_rect, "width", rec_item["img_150_w"])))
+                        page_h_pdf = max(1.0, float(getattr(page_rect, "height", rec_item["img_150_h"])))
+                        sx_150 = float(rec_item["img_150_w"]) / page_w_pdf
+                        sy_150 = float(rec_item["img_150_h"]) / page_h_pdf
 
-                    sx_200 = float(img_200.width) / max(1.0, float(rec_item["img_150_w"]))
-                    sy_200 = float(img_200.height) / max(1.0, float(rec_item["img_150_h"]))
-                    page_rect = getattr(p_doc_page, "rect", None)
-                    rx0 = float(getattr(page_rect, "x0", 0.0))
-                    ry0 = float(getattr(page_rect, "y0", 0.0))
-                    page_w_pdf = max(1.0, float(getattr(page_rect, "width", rec_item["img_150_w"])))
-                    page_h_pdf = max(1.0, float(getattr(page_rect, "height", rec_item["img_150_h"])))
-                    sx_150 = float(rec_item["img_150_w"]) / page_w_pdf
-                    sy_150 = float(rec_item["img_150_h"]) / page_h_pdf
-
-                    for blk_idx, blk in enumerate(blocks):
-                        if not _block_needs_ocr(blk):
-                            continue
-                        line_bboxes_150 = blk.get("line_bboxes_150") or []
-                        slices: list[Any] = []
-                        slice_pdf_boxes: list[list[float]] = []
-                        if line_bboxes_150:
-                            for lb in line_bboxes_150:
-                                scaled_lb = _scale_bbox(
-                                    lb,
+                        for blk_idx, blk in enumerate(blocks):
+                            if not _block_needs_ocr(blk):
+                                continue
+                            line_bboxes_150 = blk.get("line_bboxes_150") or []
+                            slices: list[Any] = []
+                            slice_pdf_boxes: list[list[float]] = []
+                            if line_bboxes_150:
+                                for lb in line_bboxes_150:
+                                    scaled_lb = _scale_bbox(
+                                        lb,
+                                        sx_200,
+                                        sy_200,
+                                        max_w=float(img_200.width),
+                                        max_h=float(img_200.height),
+                                    )
+                                    x0 = max(0, int(math.floor(scaled_lb[0])))
+                                    y0 = max(0, int(math.floor(scaled_lb[1])) - 2)
+                                    x1 = min(img_200.width, int(math.ceil(scaled_lb[2])))
+                                    y1 = min(img_200.height, int(math.ceil(scaled_lb[3])) + 2)
+                                    if x1 > x0 and y1 > y0:
+                                        slices.append(img_200.crop((x0, y0, x1, y1)))
+                                        slice_pdf_boxes.append([
+                                            round(rx0 + float(lb[0]) / max(1e-6, sx_150), 2),
+                                            round(ry0 + float(lb[1]) / max(1e-6, sy_150), 2),
+                                            round(rx0 + float(lb[2]) / max(1e-6, sx_150), 2),
+                                            round(ry0 + float(lb[3]) / max(1e-6, sy_150), 2),
+                                        ])
+                            if not slices:
+                                scaled_blk = _scale_bbox(
+                                    blk["bbox"],
                                     sx_200,
                                     sy_200,
                                     max_w=float(img_200.width),
                                     max_h=float(img_200.height),
                                 )
-                                x0 = max(0, int(math.floor(scaled_lb[0])))
-                                y0 = max(0, int(math.floor(scaled_lb[1])) - 2)
-                                x1 = min(img_200.width, int(math.ceil(scaled_lb[2])))
-                                y1 = min(img_200.height, int(math.ceil(scaled_lb[3])) + 2)
-                                if x1 > x0 and y1 > y0:
-                                    slices.append(img_200.crop((x0, y0, x1, y1)))
-                                    slice_pdf_boxes.append([
-                                        round(rx0 + float(lb[0]) / max(1e-6, sx_150), 2),
-                                        round(ry0 + float(lb[1]) / max(1e-6, sy_150), 2),
-                                        round(rx0 + float(lb[2]) / max(1e-6, sx_150), 2),
-                                        round(ry0 + float(lb[3]) / max(1e-6, sy_150), 2),
-                                    ])
-                        if not slices:
-                            scaled_blk = _scale_bbox(
-                                blk["bbox"],
-                                sx_200,
-                                sy_200,
-                                max_w=float(img_200.width),
-                                max_h=float(img_200.height),
-                            )
-                            bx0 = max(0, int(math.floor(scaled_blk[0])))
-                            by0 = max(0, int(math.floor(scaled_blk[1])))
-                            bx1 = min(img_200.width, int(math.ceil(scaled_blk[2])))
-                            by1 = min(img_200.height, int(math.ceil(scaled_blk[3])))
-                            if bx1 > bx0 and by1 > by0:
-                                box_crop = img_200.crop((bx0, by0, bx1, by1))
-                                if (by1 - by0) >= 45:
-                                    slices = _slice_box_into_lines(box_crop)
-                                else:
-                                    slices = [box_crop]
-                                blk_bb = blk.get("bbox", [0.0, 0.0, 0.0, 0.0])
-                                blk_pdf_box = [
-                                    round(rx0 + float(blk_bb[0]) / max(1e-6, sx_150), 2),
-                                    round(ry0 + float(blk_bb[1]) / max(1e-6, sy_150), 2),
-                                    round(rx0 + float(blk_bb[2]) / max(1e-6, sx_150), 2),
-                                    round(ry0 + float(blk_bb[3]) / max(1e-6, sy_150), 2),
-                                ]
-                                slice_pdf_boxes = [list(blk_pdf_box) for _ in slices]
+                                bx0 = max(0, int(math.floor(scaled_blk[0])))
+                                by0 = max(0, int(math.floor(scaled_blk[1])))
+                                bx1 = min(img_200.width, int(math.ceil(scaled_blk[2])))
+                                by1 = min(img_200.height, int(math.ceil(scaled_blk[3])))
+                                if bx1 > bx0 and by1 > by0:
+                                    box_crop = img_200.crop((bx0, by0, bx1, by1))
+                                    if (by1 - by0) >= 45:
+                                        slices = _slice_box_into_lines(box_crop)
+                                    else:
+                                        slices = [box_crop]
+                                    blk_bb = blk.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                                    blk_pdf_box = [
+                                        round(rx0 + float(blk_bb[0]) / max(1e-6, sx_150), 2),
+                                        round(ry0 + float(blk_bb[1]) / max(1e-6, sy_150), 2),
+                                        round(rx0 + float(blk_bb[2]) / max(1e-6, sx_150), 2),
+                                        round(ry0 + float(blk_bb[3]) / max(1e-6, sy_150), 2),
+                                    ]
+                                    slice_pdf_boxes = [list(blk_pdf_box) for _ in slices]
 
-                        if slices:
-                            ocr_slice_tasks.append((p_off, blk_idx, len(slices)))
-                            all_slices_to_rec.extend(slices)
-                            all_slice_bboxes_pdf.extend(slice_pdf_boxes)
+                            if slices:
+                                ocr_slice_tasks.append((p_off, blk_idx, len(slices)))
+                                all_slices_to_rec.extend(slices)
+                                all_slice_bboxes_pdf.extend(slice_pdf_boxes)
+                    finally:
+                        try:
+                            img_200.close()
+                        except Exception:
+                            pass
+                        del pix_200
 
                 if all_slices_to_rec:
                     all_langs: Any = [["zh"]] * len(all_slices_to_rec)
@@ -2645,14 +2796,7 @@ def _run_phase_b_rec_macro_batch(
                         sl_img.close()
                     except Exception:
                         pass
-                for im200 in opened_200_imgs:
-                    try:
-                        im200.close()
-                    except Exception:
-                        pass
                 all_slices_to_rec.clear()
-                opened_200_imgs.clear()
-                _release_vram_cache()
 
             for rec_item in sub_records:
                 results.append(_finalize_page_blocks(rec_item))
@@ -2664,6 +2808,26 @@ def _run_phase_b_rec_macro_batch(
         apply_rare_char_masking_to_pages(results)
 
     return results
+
+
+def _resolve_safe_output_stem(raw_stem: str | None, pdf_path: str, output_dir: str) -> tuple[str, str]:
+    """Validate and resolve a safe output stem and markdown path strictly within output_dir."""
+    resolved_out_dir = Path(output_dir).resolve()
+    if raw_stem is not None:
+        candidate = str(raw_stem).strip()
+        if not candidate or "/" in candidate or "\\" in candidate or ".." in candidate or candidate in (".", ".."):
+            raise ValueError(f"不合法的輸出檔名 (output_stem): {raw_stem!r}")
+        out_stem = Path(candidate).name
+    else:
+        out_stem = Path(pdf_path).stem
+    if not out_stem or out_stem in (".", "..") or "/" in out_stem or "\\" in out_stem:
+        raise ValueError(f"不合法的輸出檔名 (output_stem): {out_stem!r}")
+
+    out_path_obj = (resolved_out_dir / f"{out_stem}.md").resolve()
+    images_dir_obj = (resolved_out_dir / "images" / out_stem).resolve()
+    if not out_path_obj.is_relative_to(resolved_out_dir) or not images_dir_obj.is_relative_to(resolved_out_dir):
+        raise ValueError(f"輸出路徑超出允許目錄範圍: {out_stem!r}")
+    return out_stem, os.path.join(output_dir, f"{out_stem}.md")
 
 
 def main(args=None):
@@ -2742,39 +2906,38 @@ def main(args=None):
         pdf_name = os.path.basename(pdf_path)
         final_md = ""
         try:
+            out_stem, out_path = _resolve_safe_output_stem(
+                getattr(args, "output_stem", None), pdf_path, output_dir
+            )
             with fitz.open(pdf_path) as doc:
                 total_pages = len(doc)
-                print(json.dumps({"progress": 20, "message": f"[INFO] PDF 共 {total_pages} 頁，開始雙解析度宏批次 (Macro-Batch) 版面偵測與 OCR..."}))
+                print(json.dumps({"progress": 20, "message": f"[INFO] PDF 共 {total_pages} 頁，開始雙解析度序列版面偵測與 OCR..."}))
                 sys.stdout.flush()
 
-                macro_batch_size = 24 if _device == "cuda" else 9
-                chunk_size = 6 if _device == "cuda" else 3
-                pdf_info_list: list[dict[str, Any]] = []
-
-                for macro_start in range(0, total_pages, macro_batch_size):
-                    macro_end = min(macro_start + macro_batch_size, total_pages)
-                    macro_page_records = _run_phase_a_layout_det_macro_batch(
-                        doc=doc,
-                        macro_start=macro_start,
-                        macro_end=macro_end,
-                        chunk_size=chunk_size,
-                        total_pages=total_pages,
-                        fitz_mod=fitz,
-                        image_cls=Image,
-                    )
-                    pdf_info_list.extend(
-                        _run_phase_b_rec_macro_batch(
-                            doc=doc,
-                            macro_page_records=macro_page_records,
-                            macro_start=macro_start,
-                            chunk_size=chunk_size,
-                            total_pages=total_pages,
-                            image_cls=Image,
-                            defer_rare_char_masking=True,
-                        )
-                    )
+                chunk_size = 4 if _device == "cuda" else 3
+                macro_page_records = _run_phase_a_layout_det_macro_batch(
+                    doc=doc,
+                    macro_start=0,
+                    macro_end=total_pages,
+                    chunk_size=chunk_size,
+                    total_pages=total_pages,
+                    fitz_mod=fitz,
+                    image_cls=Image,
+                )
+                pdf_info_list: list[dict[str, Any]] = _run_phase_b_rec_macro_batch(
+                    doc=doc,
+                    macro_page_records=macro_page_records,
+                    macro_start=0,
+                    chunk_size=chunk_size,
+                    total_pages=total_pages,
+                    image_cls=Image,
+                    defer_rare_char_masking=True,
+                )
 
             book_script, rare_char_findings = apply_rare_char_masking_to_pages(pdf_info_list)
+            for page_info in pdf_info_list:
+                for blk in page_info.get("para_blocks", []):
+                    blk.pop("ocr_line_slices", None)
             if rare_char_findings:
                 print(json.dumps({
                     "progress": 72,
@@ -2851,7 +3014,6 @@ def main(args=None):
                 build_ocr_layout_contracts(pages_data)
 
                 # ── Phase 2: Image Extraction (independent, decoupled & per-book isolated) ──
-                out_stem = getattr(args, "output_stem", None) or Path(pdf_path).stem
                 images_dir = os.path.join(output_dir, "images", out_stem)
                 image_path_map = {}  # (page_num, block_idx) -> saved path
                 try:
@@ -2916,10 +3078,6 @@ def main(args=None):
             def _progress_cb(p, msg):
                 print(json.dumps({"progress": p, "message": msg}))
                 sys.stdout.flush()
-                
-            out_stem = getattr(args, "output_stem", None) or Path(pdf_path).stem
-            out_name = f"{out_stem}.md"
-            out_path = os.path.join(output_dir, out_name)
 
             final_md, _rare_char_stats = postprocess_markdown(
                 markdown_text=final_md,

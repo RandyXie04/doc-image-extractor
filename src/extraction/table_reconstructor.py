@@ -1478,6 +1478,7 @@ def _is_toc_false_positive_region(
 def detect_three_line_table_regions(
     page: Any,
     blocks: Optional[Sequence[dict]] = None,
+    bordered_bboxes: Optional[Sequence[Tuple[float, float, float, float]]] = None,
 ) -> List[TableRegion]:
     """
     Detects academic three-line tables (三線表) on a fitz.Page by clustering horizontal rules
@@ -1493,16 +1494,20 @@ def detect_three_line_table_regions(
     page_h = float(page.rect.height) if hasattr(page, "rect") else 800.0
     min_rule_width = page_w * 0.35
 
-    bordered_bboxes = _extract_valid_bordered_table_bboxes(page, page_w, page_h)
+    resolved_bordered_bboxes = (
+        list(bordered_bboxes)
+        if bordered_bboxes is not None
+        else _extract_valid_bordered_table_bboxes(page, page_w, page_h)
+    )
     v_segments = _extract_vertical_segments(page, page_w)
 
-    if bordered_bboxes:
+    if resolved_bordered_bboxes:
         filtered_segments: List[Tuple[float, float, float]] = []
         for sy, sx0, sx1 in raw_segments:
             sx_mid = (sx0 + sx1) * 0.5
             inside_bordered = any(
                 (bx0 - 2.0 <= sx_mid <= bx1 + 2.0) and (by0 - 2.0 <= sy <= by1 + 2.0)
-                for bx0, by0, bx1, by1 in bordered_bboxes
+                for bx0, by0, bx1, by1 in resolved_bordered_bboxes
             )
             if not inside_bordered:
                 filtered_segments.append((sy, sx0, sx1))
@@ -2004,12 +2009,17 @@ def reconstruct_table_from_2d_spans(
 def extract_reconstructed_tables_from_page(
     page: Any,
     blocks: Optional[Sequence[dict]] = None,
+    bordered_bboxes: Optional[Sequence[Tuple[float, float, float, float]]] = None,
 ) -> List[ReconstructedTable]:
     """
     High-level pure operator that detects all three-line tables on a fitz.Page
     and reconstructs each into a ReconstructedTable.
     """
-    regions = detect_three_line_table_regions(page, blocks=blocks)
+    regions = detect_three_line_table_regions(
+        page,
+        blocks=blocks,
+        bordered_bboxes=bordered_bboxes,
+    )
     results: List[ReconstructedTable] = []
     for reg in regions:
         spans = extract_char_spans_from_page(page, reg.bbox)
