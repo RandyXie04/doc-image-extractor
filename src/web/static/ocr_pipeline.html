@@ -878,6 +878,10 @@
             if (e.target.files.length > 0) handleFile(e.target.files[0]);
         };
 
+        function stripKnownDocExtension(name) {
+            return String(name || '').replace(/\.(?:pdf|docx|doc|md|txt)$/i, '');
+        }
+
         async function handleFile(file) {
             if (workbenchInspectorPane.classList.contains('is-processing')) {
                 toolbox.notify('整稿任務執行中，請待完成或取消後再更換檔案', 'warning');
@@ -910,7 +914,7 @@
             }
             if (pipelineErrorBox) pipelineErrorBox.style.display = 'none';
 
-            currentFileOrigName = file.name.replace(/\.[^/.]+$/, "");
+            currentFileOrigName = stripKnownDocExtension(file.name);
             const sizeMB = (file.size / (1024 * 1024)).toFixed(2);
 
             if (fileNameDisplay) {
@@ -932,6 +936,9 @@
                 if (!res.ok) throw new Error(data.detail || '上傳失敗');
 
                 currentFileId = data.file_id;
+                if (data.filename_stem) {
+                    currentFileOrigName = stripKnownDocExtension(data.filename_stem);
+                }
                 totalPdfPages = data.total_pages || 1;
                 currentPreviewPage = 1;
 
@@ -1257,7 +1264,9 @@
                     } else if (prog.status === 'completed') {
                         isFinished = true;
                         cleanupListeners();
-                        onComplete(stem);
+                        const resolvedStem = (prog && typeof prog.stem === 'string' && prog.stem) ? prog.stem : stem;
+                        activeStem = resolvedStem;
+                        onComplete(resolvedStem);
                         return;
                     }
 
@@ -1270,7 +1279,7 @@
                     pollInterval = setInterval(async () => {
                         if (isFinished) return;
                         try {
-                            const res = await fetch(`/api/ocr_progress/${stem}`);
+                            const res = await fetch(`/api/ocr_progress/${encodeURIComponent(stem)}`);
                             if (!res.ok) return;
                             const progRaw = await res.json();
                             handleProgressUpdate(progRaw);
@@ -1282,7 +1291,7 @@
 
                 if (window.EventSource) {
                     try {
-                        evtSource = new EventSource(`/api/ocr_events/${stem}`);
+                        evtSource = new EventSource(`/api/ocr_events/${encodeURIComponent(stem)}`);
                         evtSource.onmessage = (e) => {
                             try {
                                 const data = JSON.parse(e.data);
@@ -1358,8 +1367,8 @@
             const mdName = `${stem}.md`;
             const docxSource = `data/03_output/${stem}.docx`;
             const mdSource = `data/03_output/${stem}.md`;
-            const docxUrl = `/api/download_ocr_result/${stem}/docx`;
-            const mdUrl = `/api/download_ocr_result/${stem}/md`;
+            const docxUrl = `/api/download_ocr_result/${encodeURIComponent(stem)}/docx`;
+            const mdUrl = `/api/download_ocr_result/${encodeURIComponent(stem)}/md`;
 
             pipelineResultSummary.style.display = 'block';
             pipelineResultSummary.innerHTML = `
@@ -1457,7 +1466,7 @@
             outlineSaveStatus.textContent = '';
 
             try {
-                const res = await fetch(`/api/get_markdown/${stem}`);
+                const res = await fetch(`/api/get_markdown/${encodeURIComponent(stem)}`);
                 const data = await res.json();
                 if (!res.ok) throw new Error(data.detail || '無法讀取 Markdown');
 
@@ -1534,7 +1543,7 @@
                 if (_confirmedInlineStyleMap && Object.keys(_confirmedInlineStyleMap).length > 0) {
                     styleMappingPayload.inline_style_mapping = { ..._confirmedInlineStyleMap };
                 }
-                const res = await fetch(`/api/update_and_rebuild_docx/${activeStem}`, {
+                const res = await fetch(`/api/update_and_rebuild_docx/${encodeURIComponent(activeStem)}`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({

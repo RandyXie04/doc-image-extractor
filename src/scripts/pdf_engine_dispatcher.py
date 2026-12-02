@@ -8,12 +8,12 @@ import fitz
 
 # Anchor project root to sys.path
 try:
-    from src.utils.path_helper import is_frozen
+    from src.utils.path_helper import is_frozen, strip_known_doc_extension
 except ImportError:
     _fallback_root = Path(__file__).parent.parent.parent.resolve()
     if str(_fallback_root) not in sys.path:
         sys.path.insert(0, str(_fallback_root))
-    from src.utils.path_helper import is_frozen
+    from src.utils.path_helper import is_frozen, strip_known_doc_extension
 
 if not is_frozen():
     root_dir = Path(__file__).parent.parent.parent.resolve()
@@ -67,6 +67,10 @@ def _validate_safe_stem(raw_stem: Optional[str], output_dir: str) -> Optional[st
         or any(sep in candidate for sep in ("/", "\\", "..", ":"))
         or Path(candidate).name != candidate
     ):
+        raise ValueError(f"不合法的輸出檔名 (output_stem): {raw_stem!r}")
+
+    candidate = strip_known_doc_extension(candidate)
+    if not candidate or candidate in (".", ".."):
         raise ValueError(f"不合法的輸出檔名 (output_stem): {raw_stem!r}")
 
     resolved_out = Path(output_dir).resolve()
@@ -259,7 +263,7 @@ def main(argv: Optional[list[str]] = None):
                 raise RuntimeError("Frozen environment 中無法獨立啟動 process_ocr.py 子程序，請確認模組能被 import") from e
         
         # If output_stem is specified and Surya OCR produced a file based on args.file basename, rename if needed
-        raw_base = os.path.basename(args.file).rsplit(".", 1)[0]
+        raw_base = strip_known_doc_extension(os.path.basename(args.file))
         raw_out = os.path.join(args.output_dir, f"{raw_base}.md")
         target_out = os.path.join(args.output_dir, f"{args.output_stem}.md") if args.output_stem else raw_out
         resolved_out_dir = Path(args.output_dir).resolve()

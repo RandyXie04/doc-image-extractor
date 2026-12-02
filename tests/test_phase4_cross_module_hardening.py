@@ -13,6 +13,7 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import docx
 import fitz
@@ -22,10 +23,12 @@ from PIL import Image
 
 from src.pod_studio.docx_writer import DocxSerializer
 from src.pod_studio.section_ast import SectionAST
-from src.scripts import pdf_engine_dispatcher
+from src.scripts import ocr_rare_char_corrector, pdf_engine_dispatcher
 from src.scripts.book_layout_extractor import _detect_three_line_tables
+from src.utils.path_helper import strip_known_doc_extension
 from src.web.app import app
 from src.web.dependencies import CFG, PATHS
+from src.web.routers.ocr_router import ocr_progress_dict
 
 
 def _get_api_client() -> TestClient:
@@ -204,3 +207,200 @@ def test_f14_detect_three_line_tables_does_not_call_find_tables():
         assert proxy.find_tables_calls == 0
     finally:
         doc.close()
+
+
+# ---------------------------------------------------------------------------
+# Dotted-stem preservation & page-range handoff regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected"),
+    [
+        ("中国针灸辞典（第2版）正文2023.4.13", "中国针灸辞典（第2版）正文2023.4.13"),
+        ("中国针灸辞典（第2版）正文2023.4.13_part_1_to_100", "中国针灸辞典（第2版）正文2023.4.13_part_1_to_100"),
+        ("中国针灸辞典（第2版）正文2023.4.13.pdf", "中国针灸辞典（第2版）正文2023.4.13"),
+        ("中国针灸辞典（第2版）正文2023.4.13_part_1_to_100.DOCX", "中国针灸辞典（第2版）正文2023.4.13_part_1_to_100"),
+        ("book.v2.1.md", "book.v2.1"),
+        ("notes.2026.01.txt", "notes.2026.01"),
+        ("legacy.doc", "legacy"),
+    ],
+)
+def test_strip_known_doc_extension_preserves_internal_dots(raw_name: str, expected: str):
+    """Only known doc extensions (.pdf/.docx/.doc/.md/.txt) are stripped; dotted stems stay intact."""
+    assert strip_known_doc_extension(raw_name) == expected
+
+
+def test_rare_char_corrector_preserves_dotted_part_stem(tmp_path: Path):
+    """postprocess_ocr_markdown keeps dotted+part stem without truncating .13_part_1_to_100."""
+    stem = "中国针灸辞典（第2版）正文2023.4.13_part_1_to_100"
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    _, stats = ocr_rare_char_corrector.postprocess_ocr_markdown(
+        markdown_text="# 測試條目\n\n正文內容。\n",
+        data_dir=str(data_dir),
+        pdf_name=stem,
+        output_dir=str(out_dir),
+    )
+
+    expected_txt = out_dir / f"{stem}_rare_char_review.txt"
+    expected_json = out_dir / f"{stem}_rare_char_review.json"
+    truncated_txt = out_dir / "中国针灸辞典（第2版）正文2023.4_rare_char_review.txt"
+    truncated_json = out_dir / "中国针灸辞典（第2版）正文2023.4_rare_char_review.json"
+
+    assert expected_txt.exists()
+    assert expected_json.exists()
+    assert stats["report_path"] == str(expected_txt)
+    assert stats["json_report_path"] == str(expected_json)
+    assert not truncated_txt.exists()
+    assert not truncated_json.exists()
+
+
+@pytest.mark.parametrize("suffix", ["", ".docx"])
+def test_pod_handoff_preserves_dotted_part_stem_and_images(suffix: str):
+    """handoff_from_ocr resolves dotted+part stem (both extensionless and .docx) and copies images."""
+    stem = f"中国针灸辞典（第2版）正文2023.4.13_part_1_to_100_{uuid.uuid4().hex[:6]}"
+    out_docx = PATHS.output_dir / f"{stem}.docx"
+    out_md = PATHS.output_dir / f"{stem}.md"
+    nested_img_dir = PATHS.output_dir / "images" / stem
+    fig_path = nested_img_dir / "fig_01.png"
+    session_dir: Path | None = None
+
+    try:
+        PATHS.output_dir.mkdir(parents=True, exist_ok=True)
+        nested_img_dir.mkdir(parents=True, exist_ok=True)
+
+        d = docx.Document()
+        d.add_heading("第一章 詞典條目", level=1)
+        d.add_paragraph("測試分段交接內容。")
+        d.save(str(out_docx))
+
+        out_md.write_text(
+            f"# 第一章 詞典條目\n\n![](images/{stem}/fig_01.png){{width=50%}}\n",
+            encoding="utf-8",
+        )
+        Image.new("RGB", (16, 16), color=(60, 150, 90)).save(str(fig_path))
+
+        client = _get_api_client()
+        resp = client.post(
+            "/api/pod/handoff_from_ocr",
+            data={"filename_stem": f"{stem}{suffix}"},
+        )
+        assert resp.status_code == 200
+        sid = resp.json()["session_id"]
+        created_session_dir = PATHS.output_dir / "pod_workspaces" / sid
+        session_dir = created_session_dir
+
+        assert (created_session_dir / "Book_raw.docx").exists()
+        assert (created_session_dir / "Book_seed.docx").exists()
+        assert (created_session_dir / "Book_raw.md").exists()
+        assert (created_session_dir / "images" / stem / "fig_01.png").exists()
+
+        sections = SectionAST.from_markdown((created_session_dir / "Book_raw.md").read_text(encoding="utf-8"))
+        rendered_docx = created_session_dir / "rendered.docx"
+        DocxSerializer.render_sections_to_docx(sections, rendered_docx, base_dir=created_session_dir)
+        assert len(docx.Document(str(rendered_docx)).inline_shapes) == 1
+    finally:
+        for p in (out_docx, out_md):
+            if p.exists():
+                p.unlink(missing_ok=True)
+        if nested_img_dir.exists():
+            shutil.rmtree(nested_img_dir, ignore_errors=True)
+        if session_dir and session_dir.exists():
+            shutil.rmtree(session_dir, ignore_errors=True)
+
+
+def _make_multipage_pdf(path: Path, num_pages: int) -> None:
+    doc: Any = fitz.open()
+    for i in range(num_pages):
+        page = doc.new_page(width=500, height=700)
+        page.insert_text((50, 80), f"Page {i + 1}", fontsize=12)
+    doc.save(str(path))
+    doc.close()
+
+
+def test_upload_and_run_ocr_page_range_appends_part_suffix_and_preserves_dots():
+    """Partial page range appends _part_s_to_e to dotted stem; full range avoids appending."""
+    file_id = f"test_part_{uuid.uuid4().hex[:8]}.pdf"
+    base_stem = f"中国针灸辞典（第2版）正文2023.4.13_{uuid.uuid4().hex[:4]}"
+    PATHS.input_dir.mkdir(parents=True, exist_ok=True)
+    in_pdf = PATHS.input_dir / file_id
+    pdf_dir = PATHS.root / "data" / "database_text"
+    created_stems: list[str] = []
+
+    def _fake_create_task(coro: Any) -> MagicMock:
+        coro.close()
+        return MagicMock()
+
+    try:
+        _make_multipage_pdf(in_pdf, num_pages=5)
+        client = _get_api_client()
+
+        with (
+            patch("src.web.routers.ocr_router.asyncio.create_task", side_effect=_fake_create_task),
+            patch("src.web.routers.ocr_router.track_background_task", side_effect=lambda t: t),
+        ):
+            r_part = client.post(
+                "/api/upload_and_run_ocr",
+                data={
+                    "file_id": file_id,
+                    "filename_orig": base_stem,
+                    "start_page": "1",
+                    "end_page": "2",
+                },
+            )
+            assert r_part.status_code == 200
+            part_stem = r_part.json()["filename_stem"]
+            created_stems.append(part_stem)
+            assert part_stem == f"{base_stem}_part_1_to_2"
+
+            r_full = client.post(
+                "/api/upload_and_run_ocr",
+                data={
+                    "file_id": file_id,
+                    "filename_orig": base_stem,
+                    "start_page": "1",
+                    "end_page": "5",
+                },
+            )
+            assert r_full.status_code == 200
+            full_stem = r_full.json()["filename_stem"]
+            created_stems.append(full_stem)
+            assert full_stem == base_stem
+
+            pre_split_stem = f"{base_stem}_part_1_to_2"
+            r_presplit = client.post(
+                "/api/upload_and_run_ocr",
+                data={
+                    "file_id": file_id,
+                    "filename_orig": pre_split_stem,
+                    "start_page": "1",
+                    "end_page": "2",
+                },
+            )
+            assert r_presplit.status_code == 200
+            assert r_presplit.json()["filename_stem"] == pre_split_stem
+    finally:
+        for s in created_stems:
+            ocr_progress_dict.pop(s, None)
+            if pdf_dir.exists():
+                for cropped in pdf_dir.glob(f"cropped_{s}_*.pdf"):
+                    cropped.unlink(missing_ok=True)
+        if in_pdf.exists():
+            in_pdf.unlink(missing_ok=True)
+
+
+def test_frontend_templates_preserve_dotted_stems_and_encode_urls():
+    """ocr_pipeline.html and formula.html strip only known doc extensions and encode stem URLs."""
+    root = Path(__file__).resolve().parents[1]
+    ocr_html = (root / "src" / "web" / "static" / "ocr_pipeline.html").read_text(encoding="utf-8")
+    formula_html = (root / "src" / "web" / "static" / "formula.html").read_text(encoding="utf-8")
+
+    assert r'.replace(/\.[^/.]+$/, "")' not in ocr_html
+    assert r'.replace(/\.[^/.]+$/, "")' not in formula_html
+    assert "stripKnownDocExtension" in ocr_html
+    assert "encodeURIComponent(stem)" in ocr_html
+    assert "encodeURIComponent(activeStem)" in ocr_html

@@ -10,6 +10,7 @@ Heavy CPU/PDF extraction and VLM inference run in dedicated threadpool tasks to 
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import logging
 import os
@@ -31,6 +32,7 @@ from src.pod_studio.pod_service import (
 from src.pod_studio.section_ast import ParagraphUnit, SectionAST, SectionUnit
 from src.pod_studio.vlm_continuation_engine import SecureVLMContinuationEngine
 from src.scripts.pdf_engine_dispatcher import is_vector_pdf
+from src.utils.path_helper import strip_known_doc_extension
 from src.web.dependencies import CFG, PATHS, get_gpu_semaphore, save_upload_file_safely
 from src.web.schemas import (
     PodAuditSummary,
@@ -255,7 +257,7 @@ def _validate_filename_stem(raw_stem: str) -> str:
     ):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
-    clean_stem = Path(candidate).stem
+    clean_stem = strip_known_doc_extension(candidate)
     if (
         not clean_stem
         or clean_stem in (".", "..")
@@ -347,7 +349,7 @@ async def pod_handoff_from_ocr(
         PATHS.root / "data" / "database_text" / f"{clean_stem}.pdf",
         PATHS.input_dir / f"{clean_stem}.pdf",
     ])
-    for p in PATHS.input_dir.glob(f"*{clean_stem}*.pdf"):
+    for p in PATHS.input_dir.glob(f"*{glob.escape(clean_stem)}*.pdf"):
         candidate_pdfs.append(p)
 
     for c_pdf in candidate_pdfs:

@@ -21,6 +21,17 @@ from typing import Optional, Dict, Any, List, Tuple, Callable, Sequence, Set, TY
 import fitz
 from src.scripts.gemma_layout_assistant import DEFAULT_GEMMA_MODEL, gemma_available, review_uncertain_layout
 
+try:
+    from src.utils.path_helper import strip_known_doc_extension
+except ImportError:
+    def strip_known_doc_extension(name: str) -> str:
+        value = str(name or "").strip()
+        lowered = value.lower()
+        for ext in (".pdf", ".docx", ".doc", ".md", ".txt"):
+            if lowered.endswith(ext) and len(value) > len(ext):
+                return value[: -len(ext)]
+        return value
+
 if TYPE_CHECKING:
     from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
 
@@ -4028,7 +4039,11 @@ def process_book_vector_pdf(
     if font_role_map:
         print(f"[FontMap] 已載入人工字體對應表，共 {len(font_role_map)} 筆")
 
-    stem = output_stem or os.path.basename(pdf_path).rsplit(".", 1)[0]
+    stem = (
+        strip_known_doc_extension(output_stem)
+        if output_stem
+        else strip_known_doc_extension(os.path.basename(pdf_path))
+    )
     os.makedirs(output_dir, exist_ok=True)
     out_md_path = os.path.join(output_dir, f"{stem}.md")
 
