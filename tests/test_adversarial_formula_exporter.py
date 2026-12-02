@@ -258,10 +258,10 @@ class TestMathMLGenerationAdversarial:
 
 
 # ============================================================================
-# 3. 1600px PNG High-Resolution Export Stress Tests
+# 3. Physical 300 DPI PNG Export Stress Tests
 # ============================================================================
 class TestHighResPngExportAdversarial:
-    """Stress tests for strict max(w, h) == 1600 constraint across raster and vector modes."""
+    """Stress tests for pure physical 300 DPI export and DPI metadata across raster and vector modes."""
 
     EXTREME_ASPECT_RATIOS = [
         (1, 1),
@@ -295,23 +295,25 @@ class TestHighResPngExportAdversarial:
     ]
 
     def test_raster_export_extreme_aspect_ratios(self):
-        """Verify max(w, h) == 1600 strictly across all extreme aspect ratios in raster mode."""
+        """Verify physical 300 DPI scaling (2x from 150 DPI) and DPI metadata across extreme aspect ratios."""
         with tempfile.TemporaryDirectory() as tmpdir:
             for w, h in self.EXTREME_ASPECT_RATIOS:
                 crop = Image.new("RGB", (w, h), (200, 200, 200))
                 out_p = Path(tmpdir) / f"raster_{w}_{h}.png"
-                export_highres_png(out_p, crop, (0, 0, w, h), pdf_page=None, imgsz=1600)
+                export_highres_png(
+                    out_p, crop, (0, 0, w, h), pdf_page=None, dpi=150.0, target_dpi=300
+                )
 
                 with Image.open(out_p) as im:
-                    max_dim = max(im.width, im.height)
-                    assert (
-                        max_dim == 1600
-                    ), f"Raster export failed for {w}x{h}: got {im.size}, max={max_dim}"
-                    assert im.width <= 1600
-                    assert im.height <= 1600
+                    assert im.size == (w * 2, h * 2), (
+                        f"Raster 300 DPI export failed for {w}x{h}: got {im.size}"
+                    )
+                    dpi_x, dpi_y = im.info["dpi"]
+                    assert dpi_x == pytest.approx(300.0, abs=1.0)
+                    assert dpi_y == pytest.approx(300.0, abs=1.0)
 
     def test_vector_export_extreme_aspect_ratios(self):
-        """Verify max(w, h) == 1600 strictly across all extreme aspect ratios in vector PDF mode."""
+        """Verify physical 300 DPI vector export and DPI metadata across extreme aspect ratios."""
         with tempfile.TemporaryDirectory() as tmpdir:
             doc = fitz.open()
             page = doc.new_page(width=3000, height=3000)
@@ -320,16 +322,19 @@ class TestHighResPngExportAdversarial:
                 crop = Image.new("RGB", (w, h), (200, 200, 200))
                 out_p = Path(tmpdir) / f"vector_{w}_{h}.png"
                 export_highres_png(
-                    out_p, crop, (50, 50, 50 + w, 50 + h), pdf_page=page, imgsz=1600
+                    out_p, crop, (50, 50, 50 + w, 50 + h), pdf_page=page, dpi=150.0, target_dpi=300
                 )
 
                 with Image.open(out_p) as im:
-                    max_dim = max(im.width, im.height)
-                    assert (
-                        max_dim == 1600
-                    ), f"Vector export failed for {w}x{h}: got {im.size}, max={max_dim}"
-                    assert im.width <= 1600
-                    assert im.height <= 1600
+                    assert abs(im.width - w * 2) <= 2, (
+                        f"Vector width mismatch for {w}x{h}: got {im.size}"
+                    )
+                    assert abs(im.height - h * 2) <= 2, (
+                        f"Vector height mismatch for {w}x{h}: got {im.size}"
+                    )
+                    dpi_x, dpi_y = im.info["dpi"]
+                    assert dpi_x == pytest.approx(300.0, abs=1.0)
+                    assert dpi_y == pytest.approx(300.0, abs=1.0)
 
     def test_vector_export_out_of_bounds_bounding_boxes(self):
         """Test bounding boxes partially or completely outside page boundaries."""
@@ -349,23 +354,28 @@ class TestHighResPngExportAdversarial:
                 crop = Image.new("RGB", (cw, ch), (150, 150, 150))
                 out_p = Path(tmpdir) / f"oob_{tag}.png"
                 export_highres_png(
-                    out_p, crop, (x1, y1, x2, y2), pdf_page=page, imgsz=1600
+                    out_p, crop, (x1, y1, x2, y2), pdf_page=page, dpi=150.0, target_dpi=300
                 )
 
                 with Image.open(out_p) as im:
-                    max_dim = max(im.width, im.height)
-                    assert (
-                        max_dim == 1600
-                    ), f"OOB case {tag} failed: got {im.size}, max={max_dim}"
+                    assert im.width >= 2 and im.height >= 2, f"OOB case {tag} failed: got {im.size}"
+                    dpi_x, dpi_y = im.info["dpi"]
+                    assert dpi_x == pytest.approx(300.0, abs=1.0)
+                    assert dpi_y == pytest.approx(300.0, abs=1.0)
 
     def test_degenerate_zero_and_negative_size_crops(self):
         """Test zero-area or single-pixel crops without crashes."""
         with tempfile.TemporaryDirectory() as tmpdir:
             crop = Image.new("RGB", (1, 1), (0, 0, 0))
             out_p = Path(tmpdir) / "degenerate.png"
-            export_highres_png(out_p, crop, (10, 10, 10, 10), pdf_page=None, imgsz=1600)
+            export_highres_png(
+                out_p, crop, (10, 10, 10, 10), pdf_page=None, dpi=150.0, target_dpi=300
+            )
             with Image.open(out_p) as im:
-                assert max(im.width, im.height) == 1600
+                assert im.size == (2, 2)
+                dpi_x, dpi_y = im.info["dpi"]
+                assert dpi_x == pytest.approx(300.0, abs=1.0)
+                assert dpi_y == pytest.approx(300.0, abs=1.0)
 
 
 # ============================================================================
@@ -495,8 +505,13 @@ class TestDenseSurroundingTextAdversarial:
                 # 2. MathML
                 assert res.mathml.startswith("<math")
                 ET.fromstring(res.mathml)  # Must be valid XML
-                # 3. High-res PNG
+                # 3. Physical 300 DPI PNG (2x from 150 DPI raster crop)
                 img_p = Path(res.image_path)
                 assert img_p.exists()
                 with Image.open(img_p) as im:
-                    assert max(im.width, im.height) == 1600
+                    pad_w = res.padded_box[2] - res.padded_box[0]
+                    pad_h = res.padded_box[3] - res.padded_box[1]
+                    assert im.size == (pad_w * 2, pad_h * 2)
+                    dpi_x, dpi_y = im.info["dpi"]
+                    assert dpi_x == pytest.approx(300.0, abs=1.0)
+                    assert dpi_y == pytest.approx(300.0, abs=1.0)

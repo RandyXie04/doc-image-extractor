@@ -5,7 +5,8 @@ Mathematical Formula Multi-Format Exporter (src/extraction/formula_exporter.py)
 Generates three standardized deliverables for extracted formulas:
   1. Sanitized LaTeX strings (stripped fences, normalized CJK in \\text{...}).
   2. Parseable MathML XML (latex2mathml with W3C <merror> fallback, validated by ElementTree).
-  3. High-resolution PNG crops exported at imgsz=1600 (vector PyMuPDF or raster Lanczos).
+  3. Physical 300 DPI PNG crops (vector PyMuPDF or raster Lanczos) with embedded DPI metadata
+     for proportional fidelity when placed into InDesign/Word.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import json
 import logging
 from pathlib import Path
 import re
-from typing import Any, Dict, List, Literal, Optional, Tuple, Union
+from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple, Union
 import xml.etree.ElementTree as ET
 
 from src.utils.safe_xml import fromstring as safe_xml_fromstring
@@ -28,6 +29,7 @@ from src.extraction.contracts import (
     FormulaDetectionContract,
     FormulaResultContract,
 )
+from src.extraction.formula_enhancements import render_high_dpi_formula_crop
 
 logger = logging.getLogger(__name__)
 
@@ -200,72 +202,62 @@ def latex_to_mathml(
 def export_highres_png(
     output_path: Union[str, Path],
     crop: Image.Image,
-    padded_box: Tuple[int, int, int, int],
+    padded_box: Union[Tuple[float, float, float, float], Tuple[int, int, int, int]],
     pdf_page: Optional[fitz.Page] = None,
     imgsz: int = 1600,
     dpi: float = 150.0,
+    target_dpi: int = 300,
 ) -> Path:
     """
-    Renders and exports a high-resolution PNG image of the formula crop with
-    longest dimension scaled to exactly `imgsz` (1600px).
-    Prioritizes vector rendering from `pdf_page` via `fitz.Matrix(scale, scale)`.
-    Falls back to raster Lanczos resampling if `pdf_page` is None or vector rendering fails.
-    Enforces exact 1600px constraint against float grid rounding errors.
+    Renders and exports a physical high-DPI PNG image of the formula crop
+    (default `target_dpi=300`, floored at 200 DPI) with embedded PNG DPI metadata
+    so physical proportions match the source book when placed into InDesign/Word.
+    Prioritizes vector rendering from `pdf_page` via `render_high_dpi_formula_crop`.
+    Falls back to raster Lanczos resampling when `pdf_page` is None or vector fails.
     """
+    del imgsz  # Retained in signature for backward compatibility; sizing is pure physical target_dpi.
     out_p = Path(output_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    safe_target_dpi = max(int(target_dpi), 200)
+    effective_dpi = float(dpi) if (dpi is not None and float(dpi) > 0) else 150.0
 
     success = False
     if pdf_page is not None:
         try:
-            effective_dpi = float(dpi) if (dpi is not None and float(dpi) > 0) else 150.0
-            scale_to_points = 72.0 / effective_dpi
-
-            x1, y1, x2, y2 = padded_box
-            pt_x1 = pdf_page.rect.x0 + x1 * scale_to_points
-            pt_y1 = pdf_page.rect.y0 + y1 * scale_to_points
-            pt_x2 = pdf_page.rect.x0 + x2 * scale_to_points
-            pt_y2 = pdf_page.rect.y0 + y2 * scale_to_points
-
-            clip_rect = fitz.Rect(pt_x1, pt_y1, pt_x2, pt_y2).intersect(pdf_page.rect)
-            if not clip_rect.is_empty and clip_rect.width > 0 and clip_rect.height > 0:
-                max_point_dim = max(clip_rect.width, clip_rect.height)
-                scale = float(imgsz) / max_point_dim
-                pix = pdf_page.get_pixmap(matrix=fitz.Matrix(scale, scale), clip=clip_rect, alpha=False)
-                # Check 1-pixel rounding guard
-                if max(pix.width, pix.height) != imgsz:
-                    img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-                    scale_adj = float(imgsz) / max(img.width, img.height)
-                    if img.width >= img.height:
-                        new_w = imgsz
-                        new_h = max(1, int(round(img.height * scale_adj)))
-                    else:
-                        new_h = imgsz
-                        new_w = max(1, int(round(img.width * scale_adj)))
-                    img = img.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
-                    img.save(out_p, format="PNG", optimize=True)
-                else:
-                    pix.save(str(out_p))
-                success = True
+            box_px = (
+                float(padded_box[0]),
+                float(padded_box[1]),
+                float(padded_box[2]),
+                float(padded_box[3]),
+            )
+            img, actual_dpi = render_high_dpi_formula_crop(
+                pdf_page,
+                box_px,
+                detect_dpi=effective_dpi,
+                target_dpi=safe_target_dpi,
+                pad_pt=0.0,
+            )
+            img.save(out_p, format="PNG", dpi=(actual_dpi, actual_dpi), optimize=True)
+            success = True
         except Exception as exc:
             logger.warning("Vector high-res rendering failed (%s). Falling back to raster.", exc)
             success = False
 
     if not success:
+        scale = float(safe_target_dpi) / effective_dpi
         orig_w, orig_h = crop.size
-        max_dim = max(orig_w, orig_h)
-        if max_dim <= 0:
-            res = Image.new("RGB", (imgsz, imgsz), (255, 255, 255))
+        if orig_w <= 0 or orig_h <= 0:
+            res = Image.new("RGB", (1, 1), (255, 255, 255))
         else:
-            scale = float(imgsz) / max_dim
-            if orig_w >= orig_h:
-                new_w = imgsz
-                new_h = max(1, int(round(orig_h * scale)))
+            new_w = max(1, int(round(orig_w * scale)))
+            new_h = max(1, int(round(orig_h * scale)))
+            rgb_crop = crop.convert("RGB")
+            if (new_w, new_h) != rgb_crop.size:
+                res = rgb_crop.resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
             else:
-                new_h = imgsz
-                new_w = max(1, int(round(orig_w * scale)))
-            res = crop.convert("RGB").resize((new_w, new_h), resample=Image.Resampling.LANCZOS)
-        res.save(out_p, format="PNG", optimize=True)
+                res = rgb_crop
+        res.save(out_p, format="PNG", dpi=(safe_target_dpi, safe_target_dpi), optimize=True)
 
     return out_p
 
@@ -280,6 +272,8 @@ def export_formula_result(
     confidence: float = 1.0,
     page_idx: Optional[int] = None,
     dpi: float = 150.0,
+    target_dpi: int = 300,
+    export_box: Optional[Tuple[float, float, float, float]] = None,
 ) -> FormulaResultContract:
     """
     Exports a single formula crop into Format 1 (LaTeX), Format 2 (MathML), and Format 3 (PNG).
@@ -290,14 +284,15 @@ def export_formula_result(
     img_dir.mkdir(parents=True, exist_ok=True)
     img_path = img_dir / f"{item.item_id}.png"
 
-    # Format 3: High-resolution PNG
+    # Format 3: Physical 300 DPI PNG (may use expanded export_box with right-side eq number)
     export_highres_png(
         img_path,
         crop,
-        item.padded_box,
+        export_box if export_box is not None else item.padded_box,
         pdf_page=pdf_page,
         imgsz=imgsz,
         dpi=dpi,
+        target_dpi=target_dpi,
     )
 
     # Format 1: Sanitized LaTeX
@@ -333,6 +328,8 @@ def export_formula_results(
     save_manifest: bool = True,
     page_idx: Optional[int] = None,
     dpi: float = 150.0,
+    target_dpi: int = 300,
+    export_boxes: Optional[Sequence[Optional[Tuple[float, float, float, float]]]] = None,
 ) -> List[FormulaResultContract]:
     """
     Batch-exports formula results, writes images to <output_dir>/images/{item_id}.png,
@@ -342,7 +339,10 @@ def export_formula_results(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     results: List[FormulaResultContract] = []
-    for crop, item, (latex_raw, conf) in zip(crops, items, raw_predictions):
+    for idx, (crop, item, (latex_raw, conf)) in enumerate(zip(crops, items, raw_predictions)):
+        item_export_box = (
+            export_boxes[idx] if (export_boxes is not None and idx < len(export_boxes)) else None
+        )
         res = export_formula_result(
             crop=crop,
             item=item,
@@ -353,6 +353,8 @@ def export_formula_results(
             confidence=conf,
             page_idx=page_idx,
             dpi=dpi,
+            target_dpi=target_dpi,
+            export_box=item_export_box,
         )
         results.append(res)
 

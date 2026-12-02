@@ -33,7 +33,16 @@ from src.extraction.contracts import (
 )
 from src.extraction.formula_cropper import FormulaCropper
 from src.extraction.formula_detector import FormulaDetector
-from src.extraction.formula_exporter import export_formula_results
+from src.extraction.formula_enhancements import (
+    deduplicate_nested_isolated_detections,
+    estimate_page_body_line_height_px,
+    filter_non_formula_isolated_detections,
+    is_complex_inline_formula,
+    merge_isolated_formula_number,
+    merge_multiline_isolated_detections,
+    should_keep_formula,
+)
+from src.extraction.formula_exporter import export_formula_results, sanitize_latex
 from src.extraction.formula_recognizer import RecognitionPredictor
 
 logger = logging.getLogger(__name__)
@@ -141,6 +150,15 @@ class FormulaExtractionPipeline:
         left_ratio: float = 0.0,
         right_ratio: float = 0.0,
         dpi: int = 150,
+        filter_simple_inline: bool = True,
+        merge_isolated_numbers: bool = True,
+        skip_isolated_recognition: bool = True,
+        skip_inline_recognition: bool = True,
+        deduplicate_nested_isolated: bool = True,
+        merge_multiline_isolated: bool = True,
+        filter_colored_diagrams: bool = True,
+        export_dpi: int = 300,
+        max_number_gap_ratio: float = 0.72,
     ) -> List[FormulaResultContract]:
         """
         Executes end-to-end 3-stage formula extraction and recognition on a single page:
@@ -237,6 +255,32 @@ class FormulaExtractionPipeline:
             if not detections:
                 return []
 
+            # Stage 1.5: Non-formula filtering, nested deduplication, and multi-line merging
+            detections = filter_non_formula_isolated_detections(
+                detections,
+                pil_img,
+                pdf_page_obj=pdf_page_obj,
+                dpi=dpi,
+                filter_colored_diagrams=filter_colored_diagrams,
+                max_number_gap_ratio=max_number_gap_ratio,
+            )
+            if deduplicate_nested_isolated:
+                detections = deduplicate_nested_isolated_detections(
+                    detections,
+                    pdf_page_obj=pdf_page_obj,
+                    dpi=dpi,
+                    max_horizontal_gap_ratio=max_number_gap_ratio,
+                )
+            if merge_multiline_isolated:
+                detections = merge_multiline_isolated_detections(
+                    detections,
+                    pdf_page_obj=pdf_page_obj,
+                    dpi=dpi,
+                    max_horizontal_gap_ratio=max_number_gap_ratio,
+                )
+            if not detections:
+                return []
+
             # 3. Stage 2: Crop & batch with safety padding
             effective_pad = pad if pad is not None else self.pad
             effective_batch_size = batch_size if batch_size is not None else self.batch_size
@@ -245,21 +289,79 @@ class FormulaExtractionPipeline:
             if not batches or not sorted_items:
                 return []
 
-            # 4. Stage 3: Batch recognition
-            all_crops: List[Image.Image] = []
-            all_items: List[FormulaCroppedItemContract] = []
-            all_preds: List[Tuple[str, float]] = []
+            # 4. Stage 3: Batch recognition (skipping isolated and/or inline when configured)
+            all_pairs = [pair for batch in batches for pair in batch]
+            all_crops: List[Image.Image] = [pair[0] for pair in all_pairs]
+            all_items: List[FormulaCroppedItemContract] = [pair[1] for pair in all_pairs]
+            all_preds: List[Tuple[str, float]] = [("", item.detection.score) for item in all_items]
 
-            for batch in batches:
-                batch_crops = [pair[0] for pair in batch]
-                batch_items = [pair[1] for pair in batch]
-                preds = self.recognizer.predict_crops(
-                    batch_crops,
-                    languages=self.default_languages,
+            rec_indices = [
+                idx
+                for idx, item in enumerate(all_items)
+                if (item.detection.class_id == 1 and not skip_isolated_recognition)
+                or (item.detection.class_id == 0 and not skip_inline_recognition)
+            ]
+            if rec_indices:
+                if not skip_isolated_recognition and not skip_inline_recognition:
+                    all_crops = []
+                    all_items = []
+                    all_preds = []
+                    for batch in batches:
+                        batch_crops = [pair[0] for pair in batch]
+                        batch_items = [pair[1] for pair in batch]
+                        preds = self.recognizer.predict_crops(
+                            batch_crops,
+                            languages=self.default_languages,
+                        )
+                        all_crops.extend(batch_crops)
+                        all_items.extend(batch_items)
+                        all_preds.extend(preds)
+                else:
+                    for start in range(0, len(rec_indices), effective_batch_size):
+                        chunk_indices = rec_indices[start : start + effective_batch_size]
+                        chunk_crops = [all_crops[idx] for idx in chunk_indices]
+                        chunk_preds = self.recognizer.predict_crops(
+                            chunk_crops,
+                            languages=self.default_languages,
+                        )
+                        for idx, pred in zip(chunk_indices, chunk_preds):
+                            all_preds[idx] = pred
+
+            # Inline complexity filtering (isolated class_id == 1 always kept)
+            if filter_simple_inline:
+                has_inline = any(item.detection.class_id == 0 for item in all_items)
+                median_line_h: Optional[float] = (
+                    estimate_page_body_line_height_px(pdf_page_obj, dpi=dpi)
+                    if (has_inline and skip_inline_recognition)
+                    else None
                 )
-                all_crops.extend(batch_crops)
-                all_items.extend(batch_items)
-                all_preds.extend(preds)
+                kept_crops: List[Image.Image] = []
+                kept_items: List[FormulaCroppedItemContract] = []
+                kept_preds: List[Tuple[str, float]] = []
+                for crop, item, pred in zip(all_crops, all_items, all_preds):
+                    if item.detection.class_id == 1:
+                        keep = True
+                    elif skip_inline_recognition:
+                        keep = is_complex_inline_formula(
+                            crop,
+                            item.detection.box,
+                            pdf_page_obj=pdf_page_obj,
+                            dpi=dpi,
+                            median_body_line_h_px=median_line_h,
+                        )
+                    else:
+                        keep = should_keep_formula(0, sanitize_latex(pred[0]))
+
+                    if keep:
+                        kept_crops.append(crop)
+                        kept_items.append(item)
+                        kept_preds.append(pred)
+                all_crops = kept_crops
+                all_items = kept_items
+                all_preds = kept_preds
+
+            if not all_items:
+                return []
 
             # Apply page index prefixing to item_id if page_idx is provided
             if actual_page_idx is not None:
@@ -269,6 +371,38 @@ class FormulaExtractionPipeline:
                     )
                     for item in all_items
                 ]
+
+            # Post-recognition right-side equation number merge (applied only to PNG export box)
+            export_boxes: List[Optional[Tuple[float, float, float, float]]] = []
+            for item in all_items:
+                if (
+                    merge_isolated_numbers
+                    and pdf_page_obj is not None
+                    and item.detection.class_id == 1
+                ):
+                    merged_box = merge_isolated_formula_number(
+                        pdf_page_obj,
+                        item.detection.box,
+                        item.detection.class_id,
+                        dpi=dpi,
+                        max_horizontal_gap_ratio=max_number_gap_ratio,
+                    )
+                    if merged_box != item.detection.box:
+                        padded_merged = FormulaCropper.clamp_box(
+                            merged_box, pil_img.width, pil_img.height, pad=effective_pad
+                        )
+                        export_boxes.append(
+                            (
+                                float(padded_merged[0]),
+                                float(padded_merged[1]),
+                                float(padded_merged[2]),
+                                float(padded_merged[3]),
+                            )
+                        )
+                    else:
+                        export_boxes.append(None)
+                else:
+                    export_boxes.append(None)
 
             # 5. Multi-format artifact generation
             if output_dir:
@@ -287,6 +421,8 @@ class FormulaExtractionPipeline:
                 save_manifest=save_manifest,
                 page_idx=actual_page_idx,
                 dpi=dpi,
+                target_dpi=export_dpi,
+                export_boxes=export_boxes,
             )
 
             # 6. Restore original document reading order
@@ -320,6 +456,15 @@ class FormulaExtractionPipeline:
         left_ratio: float = 0.0,
         right_ratio: float = 0.0,
         progress_callback: Optional[Callable[[int, int, str], None]] = None,
+        filter_simple_inline: bool = True,
+        merge_isolated_numbers: bool = True,
+        skip_isolated_recognition: bool = True,
+        skip_inline_recognition: bool = True,
+        deduplicate_nested_isolated: bool = True,
+        merge_multiline_isolated: bool = True,
+        filter_colored_diagrams: bool = True,
+        export_dpi: int = 300,
+        max_number_gap_ratio: float = 0.72,
     ) -> List[FormulaResultContract]:
         """
         Processes a multi-page PDF document, extracting and recognizing formulas
@@ -393,6 +538,15 @@ class FormulaExtractionPipeline:
                     left_ratio=left_ratio,
                     right_ratio=right_ratio,
                     dpi=dpi,
+                    filter_simple_inline=filter_simple_inline,
+                    merge_isolated_numbers=merge_isolated_numbers,
+                    skip_isolated_recognition=skip_isolated_recognition,
+                    skip_inline_recognition=skip_inline_recognition,
+                    deduplicate_nested_isolated=deduplicate_nested_isolated,
+                    merge_multiline_isolated=merge_multiline_isolated,
+                    filter_colored_diagrams=filter_colored_diagrams,
+                    export_dpi=export_dpi,
+                    max_number_gap_ratio=max_number_gap_ratio,
                 )
                 all_results.extend(page_results)
 
