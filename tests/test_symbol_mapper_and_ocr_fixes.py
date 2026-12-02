@@ -164,13 +164,14 @@ class TestSymbolMapperAndOcrFixes(unittest.TestCase):
         self.assertIsNone(open_fn)
         self.assertEqual(len(body_list), 3)
 
-        # 2. 標題依然被正確識別為 H1 並輸出純淨 ATX，不含破壞後續段落樣式的尾端 custom-style
+        # 2. 收斂為純淨複雜版面通道：不自動注入 # 標題前綴與 custom-style 封裝
         h_md = body_list[0]["md"]
-        self.assertEqual(h_md, "# 第一章　组方思路")
+        self.assertEqual(h_md, "第一章　组方思路")
         self.assertNotIn("custom-style=", h_md)
 
-        # 3. 內文與退回的條列區塊亦正常套用樣式
-        self.assertIn('custom-style="Normal"', body_list[1]["md"])
+        # 3. 內文與退回的條列區塊維持純淨正文輸出，無 custom-style 膨脹
+        self.assertNotIn("custom-style=", body_list[1]["md"])
+        self.assertEqual(body_list[1]["md"], "这是普通正文段落，阐述基本病理机制与药物相互作用关系。")
         self.assertIn("①将药材洗净后加入清水浸泡三十分钟。", body_list[2]["md"])
 
     def test_process_page_footnotes_uses_actual_page_width_for_centered_heading(self):

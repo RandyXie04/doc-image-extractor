@@ -39,17 +39,21 @@ class TestOcrErrorHandlingAndLayoutModel:
             assert callable(process_ocr.load_layout_model)
             assert callable(process_ocr.batch_layout_detection)
 
-        # 3. Detectors must be resolved dynamically
-        assert process_ocr.HeadingDetector is not None
+        # 3. MarkerDetector must be resolved dynamically; decoupled Heading/Gemma symbols stay absent
         assert process_ocr.MarkerDetector is not None
+        for removed_attr in ("HeadingDetector", "gemma_available", "review_uncertain_layout"):
+            with pytest.raises(AttributeError):
+                _ = getattr(process_ocr, removed_attr)
 
         # 4. PEP 562 dir() lists dynamic attributes
         module_attrs = dir(process_ocr)
         assert "SURYA_AVAILABLE" in module_attrs
         assert "batch_layout_detection" in module_attrs
         assert "load_layout_model" in module_attrs
-        assert "HeadingDetector" in module_attrs
         assert "MarkerDetector" in module_attrs
+        assert "HeadingDetector" not in module_attrs
+        assert "gemma_available" not in module_attrs
+        assert "review_uncertain_layout" not in module_attrs
 
         # 5. Non-existent attribute raises AttributeError
         with pytest.raises(AttributeError):

@@ -1,5 +1,6 @@
 from __future__ import annotations
 import gc
+import logging
 import math
 import os
 import glob
@@ -10,9 +11,9 @@ import json
 from functools import lru_cache
 import unicodedata
 from typing import TYPE_CHECKING, Any
-if hasattr(sys.stdout, "reconfigure"):
-    getattr(sys.stdout, "reconfigure")(encoding='utf-8')
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 # Add project root directory to sys.path
 root_dir = Path(__file__).parent.parent.parent.absolute()
@@ -22,9 +23,6 @@ if str(root_dir) not in sys.path:
 from config import PATHS
 from src.extraction.contracts import MISSING_GLYPH_TOKEN, RARE_CHAR_CONF_THRESHOLD
 from src.extraction.citation_and_footnote_utils import (
-    _CITATION_PRECEDING_RE,
-    _WEAK_MARKER_CHECK_RE,
-    build_alpha_callout_pattern,
     has_ocr_marker_match_in_block,
     is_citation_continuation_marker,
     is_strong_citation_text,
@@ -81,8 +79,6 @@ def _ensure_accelerator_configured() -> tuple[str, int, int]:
     os.environ["LAYOUT_BATCH_SIZE"] = str(_layout_batch)
     _ACCELERATOR_CONFIGURED = True
     return _device, _rec_batch, _det_batch
-
-DEFAULT_GEMMA_MODEL = os.getenv("AI_LAYOUT_MODEL", "gemma4:e4b")
 
 _HALLUCINATION_REPEAT_RE = re.compile(r'([^\n\s|.\-—…_]{1,10}?)\1{5,}')
 _FOOTNOTE_PREFIX_RE = re.compile(
@@ -194,8 +190,8 @@ def _char_equiv_forms(ch: str) -> frozenset[str]:
                     forms.add(t_form)
                 if s_form:
                     forms.add(s_form)
-            except Exception:
-                pass
+            except Exception as conv_err:
+                logger.warning("OpenCC 轉換字元 %r 失敗: %s", base, conv_err)
     return frozenset(forms)
 
 
@@ -582,13 +578,12 @@ def check_internet():
 
 if TYPE_CHECKING:
     # Lazy-loaded Founder tools detectors (type annotations for static analysis; not in __dict__ at runtime per PEP 562)
-    HeadingDetector: Any
     MarkerDetector: Any
 
 _DETECTORS_LOADED = False
 
 def _ensure_detectors_loaded():
-    global HeadingDetector, MarkerDetector, _DETECTORS_LOADED
+    global MarkerDetector, _DETECTORS_LOADED
     if _DETECTORS_LOADED:
         return
     try:
@@ -599,13 +594,6 @@ def _ensure_detectors_loaded():
         globals()["MarkerDetector"] = None
         MarkerDetector = None
 
-    try:
-        from src.founder_tools.core.heading_detector import HeadingDetector as _HD
-        globals()["HeadingDetector"] = _HD
-        HeadingDetector = _HD
-    except ImportError:
-        globals()["HeadingDetector"] = None
-        HeadingDetector = None
     _DETECTORS_LOADED = True
 
 
@@ -834,11 +822,13 @@ def _reconcile_layout_and_det_lines(
     else:
         median_lh = 22.0
 
-    norm_tables: list[tuple[list[float], str]] = []
+    norm_tables: list[tuple[list[float], str, list[str]]] = []
     for tz in table_zones_150 or []:
         tb = _extract_bbox_from_item(tz)
         if tb is not None:
-            norm_tables.append((tb, str(tz.get("markdown") or tz.get("md") or "")))
+            raw_notes = tz.get("notes") or []
+            clean_notes = [str(n).strip() for n in raw_notes if str(n).strip()]
+            norm_tables.append((tb, str(tz.get("markdown") or tz.get("md") or ""), clean_notes))
 
     norm_images: list[list[float]] = []
     for ir in image_rects_150 or []:
@@ -864,13 +854,15 @@ def _reconcile_layout_and_det_lines(
         matched_tr_idx: int | None = None
         matched_md: str | None = None
         matched_tr_bbox: list[float] | None = None
-        for tr_idx, (tr_bbox, tr_md) in enumerate(norm_tables):
+        matched_tr_notes: list[str] = []
+        for tr_idx, (tr_bbox, tr_md, tr_notes) in enumerate(norm_tables):
             tr_area = _bbox_area(tr_bbox)
             min_area = min(r_area, tr_area)
             if min_area > 0.0 and _bbox_intersection_area(bbox, tr_bbox) > 0.25 * min_area:
                 matched_tr_idx = tr_idx
                 matched_md = tr_md
                 matched_tr_bbox = tr_bbox
+                matched_tr_notes = tr_notes
                 break
 
         if matched_md is not None and matched_tr_idx is not None:
@@ -885,13 +877,23 @@ def _reconcile_layout_and_det_lines(
                     d["assigned"] = True
             if matched_tr_idx not in emitted_table_indices:
                 emitted_table_indices.add(matched_tr_idx)
-                blocks.append({
-                    "original_label": "table",
-                    "bbox": list(matched_tr_bbox) if matched_tr_bbox is not None else bbox,
-                    "line_bboxes_150": [],
-                    "surya_text": matched_md,
-                    "type": None,
-                })
+                emitted_tb = list(matched_tr_bbox) if matched_tr_bbox is not None else bbox
+                if matched_md.strip():
+                    blocks.append({
+                        "original_label": "table",
+                        "bbox": emitted_tb,
+                        "line_bboxes_150": [],
+                        "surya_text": matched_md,
+                        "type": None,
+                    })
+                for note_txt in matched_tr_notes:
+                    blocks.append({
+                        "original_label": "text",
+                        "bbox": [emitted_tb[0], emitted_tb[3] + 1.0, emitted_tb[2], emitted_tb[3] + 2.0],
+                        "line_bboxes_150": [],
+                        "surya_text": note_txt,
+                        "type": None,
+                    })
             continue
 
         has_overlapping_image = False
@@ -990,8 +992,8 @@ def _reconcile_layout_and_det_lines(
             })
 
     # Emit any reconstructed/bordered tables not matched by a layout box
-    for tr_idx, (tr_bbox, tr_md) in enumerate(norm_tables):
-        if tr_idx in emitted_table_indices or not tr_md.strip():
+    for tr_idx, (tr_bbox, tr_md, tr_notes) in enumerate(norm_tables):
+        if tr_idx in emitted_table_indices or (not tr_md.strip() and not tr_notes):
             continue
         emitted_table_indices.add(tr_idx)
         for d in det_lines:
@@ -1000,13 +1002,22 @@ def _reconcile_layout_and_det_lines(
             d_area = _bbox_area(d["bbox"])
             if d_area > 0.0 and _bbox_intersection_area(d["bbox"], tr_bbox) > 0.25 * d_area:
                 d["assigned"] = True
-        blocks.append({
-            "original_label": "table",
-            "bbox": list(tr_bbox),
-            "line_bboxes_150": [],
-            "surya_text": tr_md,
-            "type": None,
-        })
+        if tr_md.strip():
+            blocks.append({
+                "original_label": "table",
+                "bbox": list(tr_bbox),
+                "line_bboxes_150": [],
+                "surya_text": tr_md,
+                "type": None,
+            })
+        for note_txt in tr_notes:
+            blocks.append({
+                "original_label": "text",
+                "bbox": [tr_bbox[0], tr_bbox[3] + 1.0, tr_bbox[2], tr_bbox[3] + 2.0],
+                "line_bboxes_150": [],
+                "surya_text": note_txt,
+                "type": None,
+            })
 
     # Recover any remaining unassigned det lines outside layout boxes
     for d in det_lines:
@@ -1016,7 +1027,7 @@ def _reconcile_layout_and_det_lines(
         d_area = _bbox_area(lb)
         if d_area <= 0.0:
             continue
-        if any(_bbox_intersection_area(lb, tb) > 0.5 * d_area for tb, _ in norm_tables):
+        if any(_bbox_intersection_area(lb, tb) > 0.5 * d_area for tb, _, _ in norm_tables):
             continue
         if any(_bbox_intersection_area(lb, ir) > 0.5 * d_area for ir in norm_images):
             continue
@@ -1067,7 +1078,19 @@ def _reconcile_layout_and_det_lines(
     return blocks
 
 
+_HEADING_LIKE_NUM_RE = re.compile(
+    r'^(?:'
+    r'第[一二三四五六七八九十百千\d]+[章节節回集卷篇部]|'
+    r'[（(][一二三四五六七八九十\d]+[)）]|'
+    r'[一二三四五六七八九十]+[、.．]|'
+    r'\d+(?:\.\d+)+[\s\u3000]|'
+    r'\d+[、.．](?!\d)\s*'
+    r')'
+)
+
+
 def _is_heading_like(txt: str, block: dict, page_w: float) -> bool:
+    _ = (block, page_w)
     if not txt:
         return False
     if txt.startswith('#'):
@@ -1075,14 +1098,9 @@ def _is_heading_like(txt: str, block: dict, page_w: float) -> bool:
     clean = txt.lstrip('#').strip()
     if not clean:
         return False
-    if re.match(r'^(?:第[一二三四五六七八九十\d]+[章节回集卷篇]|(?:[（(]?[一二三四五六七八九十\d]+[)）]?[.、\s]?))', clean):
+    if _HEADING_LIKE_NUM_RE.match(clean):
         return True
-    _ensure_detectors_loaded()
-    if HeadingDetector:
-        dummy = {"surya_text": clean, "bbox": block.get("bbox", [0, 0, 0, 0])}
-        if HeadingDetector.detect_block_level(dummy, page_width=page_w) > 0:
-            return True
-    if len(clean) <= 20 and not any(p in clean for p in ('。', '，', '；', '！', '？', ':', '：')):
+    if len(clean) <= 14 and not any(p in clean for p in ('。', '，', '；', '！', '？', ':', '：')):
         func_count = sum(1 for w in '的了在是有与和于为以从到对' if w in clean)
         if func_count <= 1:
             return True
@@ -1127,8 +1145,47 @@ def _merge_wrapping_paragraphs(para_blocks: list, page_w: float = 1000.0, line_h
             curr_bbox = blk.get("bbox", [0, 0, 0, 0])
             y_gap = curr_bbox[1] - prev_bbox[3]
 
-            curr_is_list_start = bool(_FOOTNOTE_PREFIX_RE.match(curr_txt) or re.match(r'^[（(]?\d+[)）.]', curr_txt))
-            should_merge = ends_mid_sentence and not curr_is_list_start and -15.0 <= y_gap <= line_height_thresh
+            x_ov = max(0.0, min(prev_bbox[2], curr_bbox[2]) - max(prev_bbox[0], curr_bbox[0]))
+            same_column = (x_ov > 0.0) or (abs(curr_bbox[0] - prev_bbox[0]) <= page_w * 0.35)
+
+            prev_lines = prev.get("line_bboxes_150") or []
+            curr_lines = blk.get("line_bboxes_150") or []
+            line_heights = [
+                max(1.0, float(lb[3]) - float(lb[1]))
+                for lb in (*prev_lines, *curr_lines)
+                if len(lb) >= 4 and float(lb[3]) > float(lb[1])
+            ]
+            if line_heights:
+                line_heights.sort()
+                mid_lh = len(line_heights) // 2
+                est_lh = (
+                    line_heights[mid_lh]
+                    if len(line_heights) % 2 == 1
+                    else (line_heights[mid_lh - 1] + line_heights[mid_lh]) / 2.0
+                )
+            else:
+                est_lh = max(12.0, min(35.0, min(prev_bbox[3] - prev_bbox[1], curr_bbox[3] - curr_bbox[1])))
+
+            curr_first_x0 = (
+                float(curr_lines[0][0])
+                if curr_lines and len(curr_lines[0]) >= 4
+                else float(curr_bbox[0])
+            )
+            prev_base_x0 = (
+                min(float(lb[0]) for lb in prev_lines[1:] if len(lb) >= 4)
+                if len(prev_lines) >= 2 and any(len(lb) >= 4 for lb in prev_lines[1:])
+                else float(prev_bbox[0])
+            )
+            curr_is_indented = (curr_first_x0 - prev_base_x0) >= (1.5 * est_lh)
+
+            curr_is_list_start = bool(_CROSS_PAGE_LIST_PREFIX_RE.match(curr_txt) or re.match(r'^[（(]?\d+[)）.]', curr_txt))
+            should_merge = (
+                ends_mid_sentence
+                and not curr_is_list_start
+                and same_column
+                and not curr_is_indented
+                and -15.0 <= y_gap <= line_height_thresh
+            )
 
             if should_merge:
                 prev["surya_text"] = _join_cjk_pair(prev_txt, curr_txt)
@@ -1585,12 +1642,70 @@ def parse_footnote_entries(text):
     return entries
 
 
+def _detect_double_column_gutter(
+    valid_blocks: list[dict[str, Any]],
+    page_w: float,
+    page_h: float,
+) -> tuple[float, float] | None:
+    """Detect a vertical column gutter near page center when two prose columns overlap vertically."""
+    _ = page_h
+    if page_w <= 0.0 or len(valid_blocks) < 4:
+        return None
+
+    prose_labels = set(_PROSE_MERGE_LABELS)
+    hw = max(4.0, page_w * 0.01)
+    step = max(2.0, page_w * 0.005)
+    best_score: tuple[int, float] | None = None
+    best_gutter: tuple[float, float] | None = None
+
+    gx = page_w * 0.38
+    max_gx = page_w * 0.62
+    while gx <= max_gx + 1e-6:
+        straddling_narrow = any(
+            (b["bbox"][2] - b["bbox"][0]) < page_w * 0.55
+            and (
+                (b["bbox"][0] < gx - hw < b["bbox"][2])
+                or (b["bbox"][0] < gx + hw < b["bbox"][2])
+            )
+            for b in valid_blocks
+        )
+        if not straddling_narrow:
+            left_prose = [
+                b for b in valid_blocks
+                if str(b.get("original_label", "")).lower() in prose_labels
+                and b["bbox"][2] <= gx - hw
+                and (b["bbox"][2] - b["bbox"][0]) < page_w * 0.55
+            ]
+            right_prose = [
+                b for b in valid_blocks
+                if str(b.get("original_label", "")).lower() in prose_labels
+                and b["bbox"][0] >= gx + hw
+                and (b["bbox"][2] - b["bbox"][0]) < page_w * 0.55
+            ]
+            if len(left_prose) >= 2 and len(right_prose) >= 2:
+                l_y0 = min(b["bbox"][1] for b in left_prose)
+                l_y1 = max(b["bbox"][3] for b in left_prose)
+                r_y0 = min(b["bbox"][1] for b in right_prose)
+                r_y1 = max(b["bbox"][3] for b in right_prose)
+                v_ov = max(0.0, min(l_y1, r_y1) - max(l_y0, r_y0))
+                min_span = min(l_y1 - l_y0, r_y1 - r_y0)
+                if min_span > 0.0 and v_ov >= 0.25 * min_span:
+                    score = (len(left_prose) + len(right_prose), -abs(gx - 0.5 * page_w))
+                    if best_score is None or score > best_score:
+                        best_score = score
+                        best_gutter = (gx, hw)
+        gx += step
+
+    return best_gutter
+
+
 def sort_blocks_2d_reading_order(para_blocks, page_w, page_h):
     """
     智能 2D 自然閱讀順序排序：
     1. 過濾極外側邊緣切口章名標籤
-    2. 自動辨識圖文卡片（垂直緊密相連之圖片與標題/說明文字群組）
-    3. 依水平橫向分帶 (Band) 劃分多欄/網格卡片，橫帶內依欄位由左至右、欄內自上而下排版
+    2. 命中雙欄版面（中線存在垂直空白溝且左右欄皆有 >=2 個內文塊）時，以跨欄全寬區塊切分區段，
+       區段內依「左欄由上而下 → 右欄由上而下」排序
+    3. 非雙欄頁面自動辨識圖文卡片，並依水平橫向分帶 (Band) 劃分網格卡片排序
     """
     if not para_blocks:
         return []
@@ -1609,6 +1724,45 @@ def sort_blocks_2d_reading_order(para_blocks, page_w, page_h):
             if re.match(r'^第[一二三四五六七八九十]+章$', txt):
                 continue
         valid_blocks.append(b)
+
+    # 雙欄垂直空白溝偵測：跨欄區塊分區段，區段內先左欄後右欄
+    gutter = _detect_double_column_gutter(valid_blocks, float(page_w), float(page_h))
+    if gutter is not None:
+        gutter_x, hw = gutter
+        spanning_blocks = sorted(
+            [b for b in valid_blocks if b["bbox"][0] < gutter_x - hw and b["bbox"][2] > gutter_x + hw],
+            key=lambda b: (b["bbox"][1], b["bbox"][0]),
+        )
+        col_blocks = [
+            b for b in valid_blocks if not (b["bbox"][0] < gutter_x - hw and b["bbox"][2] > gutter_x + hw)
+        ]
+        section_cols: list[list[dict[str, Any]]] = [[] for _ in range(len(spanning_blocks) + 1)]
+        for b in col_blocks:
+            cy = (b["bbox"][1] + b["bbox"][3]) / 2.0
+            placed = False
+            for s_idx, span_blk in enumerate(spanning_blocks):
+                if cy < span_blk["bbox"][1]:
+                    section_cols[s_idx].append(b)
+                    placed = True
+                    break
+            if not placed:
+                section_cols[-1].append(b)
+
+        ordered_double_col: list[dict[str, Any]] = []
+        for s_idx, sec_items in enumerate(section_cols):
+            left_items = sorted(
+                [b for b in sec_items if ((b["bbox"][0] + b["bbox"][2]) / 2.0) < gutter_x],
+                key=lambda b: (b["bbox"][1], b["bbox"][0]),
+            )
+            right_items = sorted(
+                [b for b in sec_items if ((b["bbox"][0] + b["bbox"][2]) / 2.0) >= gutter_x],
+                key=lambda b: (b["bbox"][1], b["bbox"][0]),
+            )
+            ordered_double_col.extend(left_items)
+            ordered_double_col.extend(right_items)
+            if s_idx < len(spanning_blocks):
+                ordered_double_col.append(spanning_blocks[s_idx])
+        return ordered_double_col
 
     # 初步按 (y0, x0) 排序
     valid_blocks.sort(key=lambda b: (b["bbox"][1], b["bbox"][0]))
@@ -1693,7 +1847,8 @@ def _is_ocr_candidate_footnote_block(block: dict, page_h: float, enable_footnote
 
 
 def _format_ocr_table_markdown(raw_tbl: str) -> str:
-    if raw_tbl.startswith("|"):
+    stripped = raw_tbl.lstrip()
+    if stripped.startswith("|") or stripped.lower().startswith("<table"):
         return raw_tbl
     tbl_lines = [ln.strip() for ln in raw_tbl.splitlines() if ln.strip()]
     if len(tbl_lines) < 2 or not any(re.search(r"\s{2,}|\t", ln) for ln in tbl_lines):
@@ -1851,117 +2006,6 @@ def _apply_ocr_footnotes_to_rendered_body(
             _attach_ocr_fallback_footnote(rendered_body, fn_id, fn_ref_tag)
 
 
-def _build_ocr_ai_heading_candidate(item: dict, page_w: float, page_num: int) -> dict | None:
-    candidate_text = (item.get("md") or "").strip()
-    if not (2 <= len(candidate_text) <= 55):
-        return None
-    if re.search(r'[。！？；.]$', candidate_text) or candidate_text.startswith(("|", "![")):
-        return None
-    blk = item["block"]
-    bbox = blk.get("bbox", [0, 0, 0, 0])
-    spans = [span for line in blk.get("lines", []) for span in line.get("spans", [])]
-    sizes = [float(span.get("size", 0.0) or 0.0) for span in spans]
-    return {
-        "paragraph_id": f"ocr-{page_num}-{item['orig_idx']}",
-        "text": candidate_text,
-        "font_size": round(sum(sizes) / len(sizes), 2) if sizes else None,
-        "is_bold": any(bool(span.get("bold") or (span.get("flags", 0) & 16)) for span in spans),
-        "is_centered": abs(((bbox[0] + bbox[2]) / 2.0) - (page_w / 2.0)) < (page_w * 0.08),
-    }
-
-
-def _detect_ocr_headings_and_collect_candidates(
-    rendered_body: list[dict], page_w: float, page_num: int, style_mapping: dict
-) -> list[dict]:
-    ai_candidate_items: list[dict] = []
-    try:
-        from src.founder_tools.core.heading_detector import HeadingDetector
-    except ImportError:
-        return ai_candidate_items
-
-    for item in rendered_body:
-        blk = item["block"]
-        if blk.get("type") == "Table":
-            continue
-        level = HeadingDetector.detect_block_level(blk, page_width=page_w)
-        if level > 0:
-            clean_text = item["md"].lstrip('#').strip()
-            clean_text = re.sub(r'\s*\{custom-style="[^"]+"\}\s*$', "", clean_text).strip()
-            item["md"] = f"{'#' * level} {clean_text}"
-        else:
-            cand = _build_ocr_ai_heading_candidate(item, page_w, page_num)
-            if cand is not None:
-                ai_candidate_items.append(cand)
-    return ai_candidate_items
-
-
-def _apply_single_ocr_gemma_review(
-    item: dict, review: dict, page_num: int, style_mapping: dict, audit_records: list
-) -> None:
-    if review.get("source") != "gemma":
-        if review.get("ai_status"):
-            audit_records.append({
-                "page": page_num,
-                "type": "AI_LAYOUT_STATUS",
-                "id": review.get("paragraph_id"),
-                "status": review.get("ai_status"),
-                "model": DEFAULT_GEMMA_MODEL,
-            })
-        return
-    if review.get("role") == "heading" and review.get("level") in (1, 2, 3, 4):
-        level = review["level"]
-        clean_text = (item.get("md") or "").lstrip("#").strip()
-        clean_text = re.sub(r'\s*\{custom-style="[^"]+"\}\s*$', "", clean_text).strip()
-        item["md"] = f"{'#' * level} {clean_text}"
-    elif review.get("role") == "quote" and style_mapping.get("kaiti"):
-        item["md"] = f'::: {{custom-style="{style_mapping["kaiti"]}"}}\n{item["md"]}\n:::'
-    item["layout_ai"] = {
-        "source": "gemma",
-        "role": review.get("role"),
-        "level": review.get("level"),
-        "confidence": review.get("confidence"),
-        "reason": review.get("reason", ""),
-    }
-    audit_records.append({
-        "page": page_num,
-        "type": "AI_LAYOUT",
-        "source": "gemma",
-        "id": review.get("paragraph_id"),
-        "role": review.get("role"),
-        "level": review.get("level"),
-        "confidence": review.get("confidence"),
-        "reason": review.get("reason", ""),
-    })
-
-
-def _apply_ocr_gemma_reviews(
-    rendered_body: list[dict], ai_candidate_items: list[dict], page_num: int, style_mapping: dict, audit_records: list
-) -> None:
-    if not ai_candidate_items:
-        return
-    try:
-        from src.scripts.gemma_layout_assistant import review_uncertain_layout
-    except ImportError:
-        return
-    ai_by_id = {item["paragraph_id"]: item for item in review_uncertain_layout(ai_candidate_items[:12])}
-    for item in rendered_body:
-        review = ai_by_id.get(f"ocr-{page_num}-{item['orig_idx']}")
-        if review and review.get("ai_status") != "model_unavailable":
-            _apply_single_ocr_gemma_review(item, review, page_num, style_mapping, audit_records)
-
-
-def _apply_ocr_body_style(rendered_body: list[dict], style_mapping: dict) -> None:
-    body_style = style_mapping.get("body")
-    if not body_style:
-        return
-    for item in rendered_body:
-        text = (item.get("md") or "").strip()
-        block_label = item["block"].get("original_label", "").lower()
-        if text and not text.startswith(("#", "|", "![", ":::", "[^")) and block_label not in ("caption", "figure", "image", "table"):
-            item["md"] = f'::: {{custom-style="{body_style}"}}\n{text}\n:::'
-            item["body_style_applied"] = True
-
-
 def process_page_footnotes(
     page_info,
     page_num,
@@ -1972,19 +2016,18 @@ def process_page_footnotes(
     enable_footnotes: bool = True
 ):
     """
-    Process layout blocks of a single page (text & footnotes ONLY):
+    Process layout blocks of a single page (text, tables, figures & optional footnotes ONLY):
     1. Separate candidate footnote blocks from definite body blocks while tracking indices.
     2. Handle cross-page continuation and match body anchors or citation semantics.
-    3. Restore unmatched blocks back to body stream without wiping heading or Word styles.
-    4. Render final page markdown with Pandoc footnotes [^n], headings (#) and custom styles.
+    3. Restore unmatched blocks back to body stream as plain text without automatic '#' or custom-style bloat.
+    4. Render final page markdown with Pandoc footnotes [^n], tables, and figure placeholders.
     Image extraction is handled separately by pdf_image_extractor.py.
     """
+    _ = style_mapping
     effective_footnotes = enable_footnotes and not no_footnote
-    style_map = style_mapping or {}
 
     _ensure_detectors_loaded()
     page_size = page_info.get("page_size", [1000, 1000])
-    page_w = float(page_size[0]) if len(page_size) >= 1 else 1000.0
     page_h = float(page_size[1]) if len(page_size) >= 2 else 1000.0
     para_blocks = page_info.get("para_blocks", [])
 
@@ -2008,9 +2051,6 @@ def process_page_footnotes(
     rendered_body = _render_ocr_body_blocks(final_body_items)
 
     _apply_ocr_footnotes_to_rendered_body(rendered_body, final_footnotes, page_num)
-    ai_candidates = _detect_ocr_headings_and_collect_candidates(rendered_body, page_w, page_num, style_map)
-    _apply_ocr_gemma_reviews(rendered_body, ai_candidates, page_num, style_map, audit_records)
-    _apply_ocr_body_style(rendered_body, style_map)
 
     body_markdown_list = [
         {"orig_idx": item["orig_idx"], "md": item["md"], "block": item.get("block", {})}
@@ -2100,7 +2140,7 @@ def build_ocr_layout_contracts(pages_data: list[dict[str, Any]]) -> list[Any]:
                     "raw_md": md_item or "![img]()",
                     "bbox": bbox_list,
                 })
-            elif orig_label == "table" or (md_item.startswith("|") and "\n|" in md_item):
+            elif orig_label == "table" or (md_item.startswith("|") and "\n|" in md_item) or md_item.lower().startswith("<table"):
                 raw_records.append({
                     "type": "table",
                     "raw_md": md_item,
@@ -2178,8 +2218,21 @@ def _release_vram_cache() -> None:
         import torch
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("釋放 CUDA 快取失敗: %s", exc)
+
+
+def _has_all_local_surya_checkpoints() -> bool:
+    """Return True when all three resolved Surya checkpoints exist locally with model.safetensors."""
+    for env_key in (
+        "RECOGNITION_MODEL_CHECKPOINT",
+        "DETECTOR_MODEL_CHECKPOINT",
+        "LAYOUT_MODEL_CHECKPOINT",
+    ):
+        ckpt_dir = os.environ.get(env_key, "").strip()
+        if not ckpt_dir or not (Path(ckpt_dir) / "model.safetensors").is_file():
+            return False
+    return True
 
 
 def _configure_local_surya_checkpoints() -> None:
@@ -2355,8 +2408,8 @@ def _run_phase_a_layout_det_macro_batch(
                 for c_img in chunk_imgs_150:
                     try:
                         c_img.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("關閉 Stage 1 影像失敗: %s", exc)
                 chunk_imgs_150.clear()
     finally:
         del layout_model, layout_processor
@@ -2373,20 +2426,27 @@ def _run_phase_a_layout_det_macro_batch(
     macro_page_records: list[dict[str, Any]] = []
     try:
         from src.extraction.table_reconstructor import (
+            build_table_span_grid,
             clean_table_cell_text,
             extract_reconstructed_tables_from_page,
             find_bordered_pymupdf_tables,
             is_valid_pymupdf_table,
             normalize_pymupdf_table_rows,
             rect_union_intersection_area,
+            render_span_grid_to_html,
+            split_trailing_table_notes,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("載入 table_reconstructor 失敗，降級為基礎表格處理: %s", exc)
+        build_table_span_grid = None
         clean_table_cell_text = None
         extract_reconstructed_tables_from_page = None
         find_bordered_pymupdf_tables = None
         is_valid_pymupdf_table = None
         normalize_pymupdf_table_rows = None
         rect_union_intersection_area = None
+        render_span_grid_to_html = None
+        split_trailing_table_notes = None
 
     try:
         for chunk_start in range(macro_start, macro_end, chunk_size):
@@ -2449,12 +2509,34 @@ def _run_phase_a_layout_det_macro_batch(
                                         ]
                                         for row in tbl_rows
                                     ]
-                                md_rows: list[str] = []
-                                for r_idx, row in enumerate(cleaned_tbl_rows):
-                                    cells = [c_txt.replace("|", "\\|") for c_txt in row]
-                                    md_rows.append("| " + " | ".join(cells) + " |")
-                                    if r_idx == 0:
-                                        md_rows.append("|" + "|".join([" --- " for _ in cells]) + "|")
+                                note_paragraphs: list[str] = []
+                                if split_trailing_table_notes is not None:
+                                    cleaned_tbl_rows, note_paragraphs = split_trailing_table_notes(
+                                        cleaned_tbl_rows, table_obj=tbl_obj
+                                    )
+                                clean_notes = [str(n).strip() for n in note_paragraphs if str(n).strip()]
+
+                                tbl_md = ""
+                                if cleaned_tbl_rows:
+                                    use_html = False
+                                    if build_table_span_grid is not None and render_span_grid_to_html is not None:
+                                        span_grid, has_merges = build_table_span_grid(
+                                            cleaned_tbl_rows, table_obj=tbl_obj
+                                        )
+                                        if has_merges:
+                                            tbl_md = render_span_grid_to_html(span_grid)
+                                            use_html = True
+                                    if not use_html:
+                                        md_rows: list[str] = []
+                                        for r_idx, row in enumerate(cleaned_tbl_rows):
+                                            cells = [c_txt.replace("|", "\\|") for c_txt in row]
+                                            md_rows.append("| " + " | ".join(cells) + " |")
+                                            if r_idx == 0:
+                                                md_rows.append("|" + "|".join([" --- " for _ in cells]) + "|")
+                                        tbl_md = "\n".join(md_rows)
+
+                                if not tbl_md and not clean_notes:
+                                    continue
                                 tb = (float(tbl_obj.bbox[0]), float(tbl_obj.bbox[1]), float(tbl_obj.bbox[2]), float(tbl_obj.bbox[3]))
                                 bordered_pdf_bboxes.append(tb)
                                 table_zones_150.append({
@@ -2464,10 +2546,11 @@ def _run_phase_a_layout_det_macro_batch(
                                         (tb[2] - float(p_page.rect.x0)) * sx,
                                         (tb[3] - float(p_page.rect.y0)) * sy,
                                     ],
-                                    "markdown": "\n".join(md_rows),
+                                    "markdown": tbl_md,
+                                    "notes": clean_notes,
                                 })
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("第 %d 頁有框線表格擷取失敗: %s", page_idx + 1, exc)
 
                     page_3line_tables = []
                     if extract_reconstructed_tables_from_page is not None:
@@ -2475,7 +2558,8 @@ def _run_phase_a_layout_det_macro_batch(
                             page_3line_tables = extract_reconstructed_tables_from_page(
                                 p_page, bordered_bboxes=bordered_pdf_bboxes
                             )
-                        except Exception:
+                        except Exception as exc:
+                            logger.warning("第 %d 頁三線表重構失敗: %s", page_idx + 1, exc)
                             page_3line_tables = []
                     for rtbl in page_3line_tables:
                         rb = (float(rtbl.bbox[0]), float(rtbl.bbox[1]), float(rtbl.bbox[2]), float(rtbl.bbox[3]))
@@ -2503,8 +2587,8 @@ def _run_phase_a_layout_det_macro_batch(
                                     (float(img_rect.x1) - float(p_page.rect.x0)) * sx,
                                     (float(img_rect.y1) - float(p_page.rect.y0)) * sy,
                                 ])
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("第 %d 頁圖片邊界讀取失敗: %s", page_idx + 1, exc)
 
                     det_bboxes = list(getattr(det_res, "bboxes", []) or []) if det_res is not None else []
                     vec_text_lookup: dict[int, str] = {}
@@ -2541,8 +2625,8 @@ def _run_phase_a_layout_det_macro_batch(
                 for c_img in chunk_imgs_150:
                     try:
                         c_img.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("關閉 Stage 2 影像失敗: %s", exc)
                 chunk_imgs_150.clear()
     finally:
         if det_model is not None:
@@ -2694,8 +2778,8 @@ def _run_phase_b_rec_macro_batch(
                     finally:
                         try:
                             img_200.close()
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning("關閉 Phase B 200 DPI 影像失敗: %s", exc)
                         del pix_200
 
                 if all_slices_to_rec:
@@ -2716,8 +2800,8 @@ def _run_phase_b_rec_macro_batch(
                         if hook_handle is not None:
                             try:
                                 hook_handle.remove()
-                            except Exception:
-                                pass
+                            except Exception as exc:
+                                logger.warning("移除 Surya decoder forward hook 失敗: %s", exc)
 
                     if isinstance(rec_result, tuple) and len(rec_result) >= 2:
                         all_preds_raw, all_confs_raw = rec_result[0], rec_result[1]
@@ -2740,12 +2824,12 @@ def _run_phase_b_rec_macro_batch(
                         sorted_score = sum(
                             1
                             for orig_idx, (cap_txt, _) in zip(sorted_orig_indices, captured_seqs)
-                            if cap_txt.startswith(str(all_preds[orig_idx] or ""))
+                            if (pred_txt := str(all_preds[orig_idx] or "")) and cap_txt.startswith(pred_txt)
                         )
                         identity_score = sum(
                             1
                             for orig_idx, (cap_txt, _) in enumerate(captured_seqs)
-                            if cap_txt.startswith(str(all_preds[orig_idx] or ""))
+                            if (pred_txt := str(all_preds[orig_idx] or "")) and cap_txt.startswith(pred_txt)
                         )
                         mapping_indices = (
                             sorted_orig_indices
@@ -2773,7 +2857,7 @@ def _run_phase_b_rec_macro_batch(
                                 line_conf = 1.0
 
                             cap_entry = aligned_captures[g_idx] if g_idx < len(aligned_captures) else None
-                            if cap_entry is not None and cap_entry[0].startswith(pred_text):
+                            if cap_entry is not None and pred_text and cap_entry[0].startswith(pred_text):
                                 char_confs = list(cap_entry[1][: len(pred_text)])
                             else:
                                 char_confs = [line_conf] * len(pred_text)
@@ -2794,8 +2878,8 @@ def _run_phase_b_rec_macro_batch(
                 for sl_img in all_slices_to_rec:
                     try:
                         sl_img.close()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.warning("關閉 Phase B slice 影像失敗: %s", exc)
                 all_slices_to_rec.clear()
 
             for rec_item in sub_records:
@@ -2832,7 +2916,6 @@ def _resolve_safe_output_stem(raw_stem: str | None, pdf_path: str, output_dir: s
 
 def main(args=None):
     import argparse
-    import json
     import fitz
     from PIL import Image
     if args is None:
@@ -2854,13 +2937,14 @@ def main(args=None):
         try:
             with open(style_mapping_file, "r", encoding="utf-8") as smf:
                 style_mapping = json.load(smf)
-        except Exception:
+        except Exception as exc:
+            logger.warning("讀取 style_mapping_file 失敗: %s", exc)
             style_mapping = {}
     elif getattr(args, "style_mapping", None):
         try:
             style_mapping = json.loads(args.style_mapping)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("解析 style_mapping JSON 失敗: %s", exc)
 
     _configure_local_surya_checkpoints()
     _ensure_accelerator_configured()
@@ -2874,7 +2958,7 @@ def main(args=None):
     print(json.dumps({"progress": 5, "message": "[INFO] Initializing Surya OCR engine (v0.6.x)..."}))
     sys.stdout.flush()
 
-    if not check_internet():
+    if not _has_all_local_surya_checkpoints() and not check_internet():
         print(json.dumps({"progress": 5, "message": "[WARN] 偵測不到網際網路連線，若為首次執行將無法下載模型！"}))
         sys.stdout.flush()
 
@@ -2947,40 +3031,6 @@ def main(args=None):
 
             all_page_contents = []
             audit_records = []
-            try:
-                from src.scripts.gemma_layout_assistant import gemma_available
-                _gemma_available = gemma_available(DEFAULT_GEMMA_MODEL)
-            except Exception:
-                _gemma_available = False
-            audit_records.append({
-                "type": "AI_LAYOUT_CONFIG",
-                "model": DEFAULT_GEMMA_MODEL,
-                "model_available": _gemma_available,
-                "confirmed_style_mapping": dict(style_mapping),
-            })
-            for page_info in pdf_info_list:
-                reviewed_page_num = int(page_info.get("page_idx", 0)) + 1
-                for block in page_info.get("para_blocks", []):
-                    boundary_status = block.get("layout_ai_boundary_status")
-                    if boundary_status:
-                        audit_records.append({
-                            "page": reviewed_page_num,
-                            "type": "AI_LAYOUT_BOUNDARY_STATUS",
-                            **boundary_status,
-                        })
-                    boundaries = list(block.get("layout_ai_boundaries", []))
-                    if block.get("layout_ai_boundary"):
-                        boundaries.append(block["layout_ai_boundary"])
-                    for boundary in boundaries:
-                        audit_records.append({
-                            "page": reviewed_page_num,
-                            "type": "AI_LAYOUT_BOUNDARY",
-                            **boundary,
-                        })
-            print(json.dumps({
-                "progress": 20,
-                "message": f"[INFO] Gemma 段落判定：{'已啟用 ' + DEFAULT_GEMMA_MODEL if _gemma_available else '模型未安裝，使用確定性判定'}",
-            }, ensure_ascii=False))
             previous_open_footnote = None
 
             if pdf_info_list:
@@ -3083,9 +3133,9 @@ def main(args=None):
                 markdown_text=final_md,
                 pdf_name=out_stem,
                 output_dir=output_dir,
-                style_mapping=style_mapping,
+                style_mapping={},
                 progress_callback=_progress_cb,
-                enable_dictionary_postprocess=True
+                enable_dictionary_postprocess=False
             )
 
             # Merge OCR low-confidence rare char findings with post-markdown suspicious char findings
@@ -3167,14 +3217,9 @@ def __getattr__(name: str) -> Any:
     ):
         _ensure_surya_loaded()
         return globals().get(name)
-    if name in ("HeadingDetector", "MarkerDetector"):
+    if name == "MarkerDetector":
         _ensure_detectors_loaded()
         return globals().get(name)
-    if name in ("review_uncertain_layout", "gemma_available"):
-        import src.scripts.gemma_layout_assistant as _gla
-        val = getattr(_gla, name)
-        globals()[name] = val
-        return val
     if name in ("np", "numpy"):
         import numpy as np
         globals()["np"] = np
@@ -3205,10 +3250,7 @@ def __dir__() -> list[str]:
             "load_det_model",
             "load_det_processor",
             "settings",
-            "HeadingDetector",
             "MarkerDetector",
-            "review_uncertain_layout",
-            "gemma_available",
             "np",
             "numpy",
             "fitz",
@@ -3221,11 +3263,12 @@ run_ocr = main
 
 
 if __name__ == '__main__':
+    if hasattr(sys.stdout, "reconfigure"):
+        getattr(sys.stdout, "reconfigure")(encoding='utf-8')
     try:
         main()
     except Exception as e:
         import traceback
-        import json
         tb_str = traceback.format_exc()
         print(json.dumps({"progress": 0, "message": f"[FATAL] 未預期錯誤: {e}", "traceback": tb_str}, ensure_ascii=False))
         sys.stdout.flush()
