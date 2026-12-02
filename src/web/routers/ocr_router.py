@@ -79,6 +79,19 @@ def _get_session_fonts_path(file_id: Optional[str]) -> Optional[Path]:
     return target
 
 
+def _validate_output_stem(raw_stem: str) -> str:
+    """Reject path separators, traversal tokens, or empty output stems."""
+    candidate = str(raw_stem).strip()
+    if (
+        not candidate
+        or candidate in (".", "..")
+        or any(sep in candidate for sep in ("/", "\\", "..", ":"))
+        or Path(candidate).name != candidate
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
+    return candidate
+
+
 def _normalize_inline_style_mapping(raw_inline: Any) -> Dict[str, str]:
     if not isinstance(raw_inline, dict):
         return {}
@@ -370,6 +383,9 @@ async def upload_and_run_ocr(
     ai_kaiti_threshold: float = Form(0.65),
 ) -> OcrRunStartResponse:
     """Launch full-automatic OCR layout pipeline under GPU concurrency guard."""
+    if filename_orig is not None and filename_orig != "":
+        _validate_output_stem(filename_orig)
+
     pdf_dir = PATHS.root / "data" / "database_text"
     pdf_dir.mkdir(parents=True, exist_ok=True)
 
@@ -386,6 +402,14 @@ async def upload_and_run_ocr(
         filename_stem = Path(clean_filename).stem
     else:
         raise HTTPException(status_code=400, detail="請提供 PDF 檔案或檔案代碼")
+
+    filename_stem = _validate_output_stem(filename_stem)
+    resolved_output_dir = _resolve_ocr_output_dir().resolve()
+    if (
+        not (resolved_output_dir / f"{filename_stem}.md").resolve().is_relative_to(resolved_output_dir)
+        or not (resolved_output_dir / f"{filename_stem}.docx").resolve().is_relative_to(resolved_output_dir)
+    ):
+        raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
     session_fonts_path = _get_session_fonts_path(file_id)
     effective_fonts_json = session_fonts_path if session_fonts_path is not None else PATHS.fonts_json_path
@@ -501,6 +525,12 @@ async def upload_and_run_ocr(
 
                 md_file = output_dir / f"{stem}.md"
                 docx_file = output_dir / f"{stem}.docx"
+                resolved_out = output_dir.resolve()
+                if (
+                    not md_file.resolve().is_relative_to(resolved_out)
+                    or not docx_file.resolve().is_relative_to(resolved_out)
+                ):
+                    raise ValueError(f"不合法的輸出檔名: {stem!r}")
 
                 for f_path in [md_file, docx_file]:
                     if f_path.exists():

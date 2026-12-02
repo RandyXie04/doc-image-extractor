@@ -56,6 +56,32 @@ def _load_template_style_names(template_path: Optional[str] = None) -> Optional[
         return None
 
 
+def _validate_safe_stem(raw_stem: Optional[str], output_dir: str) -> Optional[str]:
+    """Validate optional output_stem against path traversal and ensure target paths stay inside output_dir."""
+    if raw_stem is None:
+        return None
+    candidate = str(raw_stem).strip()
+    if (
+        not candidate
+        or candidate in (".", "..")
+        or any(sep in candidate for sep in ("/", "\\", "..", ":"))
+        or Path(candidate).name != candidate
+    ):
+        raise ValueError(f"不合法的輸出檔名 (output_stem): {raw_stem!r}")
+
+    resolved_out = Path(output_dir).resolve()
+    md_target = (resolved_out / f"{candidate}.md").resolve()
+    audit_target = (resolved_out / f"{candidate}_audit.json").resolve()
+    images_target = (resolved_out / "images" / candidate).resolve()
+    if (
+        not md_target.is_relative_to(resolved_out)
+        or not audit_target.is_relative_to(resolved_out)
+        or not images_target.is_relative_to(resolved_out)
+    ):
+        raise ValueError(f"輸出路徑超出允許目錄範圍: {raw_stem!r}")
+    return candidate
+
+
 def extract_with_pymupdf(
     pdf_path,
     output_dir,
@@ -77,6 +103,7 @@ def extract_with_pymupdf(
     - Heading style detection (H1, H2, H3, H4)
     - Paragraph line-wrap reflow
     """
+    output_stem = _validate_safe_stem(output_stem, output_dir)
     from src.scripts.book_layout_extractor import process_book_vector_pdf
 
     def on_progress(percent, msg):
@@ -108,7 +135,7 @@ def extract_with_pymupdf(
     sys.stdout.flush()
     return out_md_path, audit_data
 
-def main():
+def main(argv: Optional[list[str]] = None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--file", type=str, required=True, help="Specific PDF file to process")
     parser.add_argument("--output_dir", type=str, default="data/03_output", help="Output directory")
@@ -127,7 +154,8 @@ def main():
     parser.add_argument("--ai_kaiti_threshold", type=float, default=0.65, help="Confidence threshold for AI Kaiti detection")
     parser.add_argument("--preserve-inline-formatting", "--preserve_inline_formatting", dest="preserve_inline_formatting", action="store_true", help="Emit inline sup/sub/italic/bold formatting in body text")
     parser.add_argument("--strip-front-matter", "--strip_front_matter", dest="strip_front_matter", action="store_true", help="Strip detected TOC and copyright front-matter pages")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    args.output_stem = _validate_safe_stem(args.output_stem, args.output_dir)
 
     if args.style_mapping_file and os.path.exists(args.style_mapping_file):
         try:
@@ -234,6 +262,9 @@ def main():
         raw_base = os.path.basename(args.file).rsplit(".", 1)[0]
         raw_out = os.path.join(args.output_dir, f"{raw_base}.md")
         target_out = os.path.join(args.output_dir, f"{args.output_stem}.md") if args.output_stem else raw_out
+        resolved_out_dir = Path(args.output_dir).resolve()
+        if not Path(target_out).resolve().is_relative_to(resolved_out_dir):
+            raise ValueError(f"輸出路徑超出允許目錄範圍: {target_out!r}")
 
         if args.output_stem and os.path.exists(raw_out) and raw_out != target_out:
             import shutil

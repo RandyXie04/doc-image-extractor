@@ -1162,8 +1162,14 @@ def _detect_three_line_tables(page: Any, blocks: List[Dict[str, Any]], table_bbo
     reconstructed_tables: List[Any] = []
     if extract_reconstructed_tables_from_page is None:
         return reconstructed_tables
+    bordered_coords = [
+        (float(r.x0), float(r.y0), float(r.x1), float(r.y1))
+        for r in table_bboxes
+    ]
     try:
-        three_line_list = extract_reconstructed_tables_from_page(page, blocks=blocks)
+        three_line_list = extract_reconstructed_tables_from_page(
+            page, blocks=blocks, bordered_bboxes=bordered_coords
+        )
     except Exception:
         return reconstructed_tables
     for rtbl in three_line_list:
