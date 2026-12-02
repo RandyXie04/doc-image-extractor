@@ -135,6 +135,25 @@ class TestThreeLineTableAndHeadingFixes:
         ]
         assert is_valid_pymupdf_table(valid_matrix, (76.0, 74.0, 458.0, 175.0), 515.9) is True
 
+    def test_find_bordered_pymupdf_tables_disables_layout_and_falls_back(self):
+        """Verifies find_bordered_pymupdf_tables passes use_layout=False on PyMuPDF 2.x and falls back on 1.x/mocks."""
+        from src.extraction.table_reconstructor import find_bordered_pymupdf_tables
+
+        seen_kwargs: list[dict[str, Any]] = []
+
+        class _PyMuPDF2Page:
+            def find_tables(self, **kwargs: Any) -> str:
+                seen_kwargs.append(kwargs)
+                return "v2_result"
+
+        class _LegacyOrMockPage:
+            def find_tables(self) -> str:
+                return "legacy_result"
+
+        assert find_bordered_pymupdf_tables(_PyMuPDF2Page()) == "v2_result"
+        assert seen_kwargs == [{"use_layout": False}]
+        assert find_bordered_pymupdf_tables(_LegacyOrMockPage()) == "legacy_result"
+
     def test_three_line_table_reconstruction_and_header_preservation(self, tmp_path):
         """Verifies borderless three-line table reconstruction, header '/' preservation, and row-span snapping."""
         pdf_path = _build_synthetic_table4_pdf(tmp_path / "synth_table4.pdf")

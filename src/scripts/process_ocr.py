@@ -2234,6 +2234,7 @@ def _run_phase_a_layout_det_macro_batch(
         from src.extraction.table_reconstructor import (
             clean_table_cell_text,
             extract_reconstructed_tables_from_page,
+            find_bordered_pymupdf_tables,
             is_valid_pymupdf_table,
             normalize_pymupdf_table_rows,
             rect_union_intersection_area,
@@ -2241,6 +2242,7 @@ def _run_phase_a_layout_det_macro_batch(
     except Exception:
         clean_table_cell_text = None
         extract_reconstructed_tables_from_page = None
+        find_bordered_pymupdf_tables = None
         is_valid_pymupdf_table = None
         normalize_pymupdf_table_rows = None
         rect_union_intersection_area = None
@@ -2276,7 +2278,11 @@ def _run_phase_a_layout_det_macro_batch(
                     try:
                         p_w = float(p_page.rect.width)
                         p_h = float(p_page.rect.height)
-                        tabs = p_page.find_tables()
+                        tabs = (
+                            find_bordered_pymupdf_tables(p_page)
+                            if find_bordered_pymupdf_tables is not None
+                            else p_page.find_tables()
+                        )
                         if tabs and getattr(tabs, "tables", None):
                             for tbl_obj in tabs.tables:
                                 tbl_rows = tbl_obj.extract()
