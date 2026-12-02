@@ -102,14 +102,21 @@ class TestMarkdownPostProcessor(unittest.TestCase):
 
     def test_output_anomaly_guard(self):
         """Verify OutputAnomalyError is raised when output shrinks past threshold."""
+        from unittest.mock import patch
+
         processor = MarkdownPostProcessor(anomaly_threshold=0.50)
-        
-        # Test class directly with an artificial anomaly
-        with self.assertRaises(OutputAnomalyError):
-            # Manually invoke with simulated heavy shrinkage
-            input_len = 1000
-            output_len = 100
-            raise OutputAnomalyError(input_len, output_len, 0.50, "sample...")
+        long_markdown = "# 測試標題\n\n" + ("這是一段測試內文。" * 40)
+
+        with patch(
+            "src.scripts.dictionary_post_processor.postprocess_dictionary_markdown",
+            return_value="極短輸出",
+        ):
+            with self.assertRaises(OutputAnomalyError):
+                processor.process(
+                    markdown_text=long_markdown,
+                    pdf_name="anomaly_test",
+                    output_dir=self.output_dir,
+                )
 
 
 if __name__ == "__main__":

@@ -22,5 +22,6 @@ opencc-python-reimplemented>=0.1.7
 ultralytics>=8.0.0
 huggingface_hub>=0.20.0
 torch>=2.0.0
-surya-ocr>=0.7.0
+surya-ocr==0.7.0
+transformers==4.48.3
 latex2mathml>=3.77.0
