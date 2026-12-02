@@ -276,7 +276,13 @@ class TestPipelineSeamsAndOrderRestoration:
 
         pipe = _create_mock_pipeline(detections=[det0, det1, det2], predictions=predictions)
         img = Image.new("RGB", (400, 400), (255, 255, 255))
-        results = pipe.process_page(img, output_dir=tmp_path)
+        results = pipe.process_page(
+            img,
+            output_dir=tmp_path,
+            skip_isolated_recognition=False,
+            skip_inline_recognition=False,
+            filter_simple_inline=False,
+        )
 
         assert len(results) == 3
         # In restored order, original_index must be strictly [0, 1, 2]
@@ -299,8 +305,8 @@ class TestPipelineSeamsAndOrderRestoration:
         assert res.category in ("inline", "isolated")
         assert len(res.box) == 4
         assert len(res.padded_box) == 4
-        assert res.confidence >= 0.0
-        assert res.latex
+        assert res.confidence == 0.95
+        assert res.latex == ""
         assert res.mathml
         assert Path(res.image_path).is_file()
 
@@ -309,7 +315,7 @@ class TestPipelineSeamsAndOrderRestoration:
         predictions = [("$$f(x) = \\frac{a}{b}$$", 0.99)]
         pipe = _create_mock_pipeline(predictions=predictions)
         img = Image.new("RGB", (300, 200), (255, 255, 255))
-        results = pipe.process_page(img, output_dir=tmp_path)
+        results = pipe.process_page(img, output_dir=tmp_path, skip_isolated_recognition=False)
 
         assert len(results) == 1
         assert results[0].latex == "f(x) = \\frac{a}{b}"
@@ -319,7 +325,7 @@ class TestPipelineSeamsAndOrderRestoration:
         """Verifies MathML output is valid XML parseable by ElementTree."""
         pipe = _create_mock_pipeline()
         img = Image.new("RGB", (300, 200), (255, 255, 255))
-        results = pipe.process_page(img, output_dir=tmp_path)
+        results = pipe.process_page(img, output_dir=tmp_path, skip_isolated_recognition=False)
 
         assert len(results) == 1
         root = ET.fromstring(results[0].mathml)
@@ -423,7 +429,13 @@ class TestPipelineFilteringOptions:
             predictions=[("y_center = 1", 0.95)],
         )
         img = Image.new("RGB", (200, 200), (255, 255, 255))
-        results = pipe.process_page(img, header_ratio=0.2, footer_ratio=0.2, output_dir=tmp_path)
+        results = pipe.process_page(
+            img,
+            header_ratio=0.2,
+            footer_ratio=0.2,
+            output_dir=tmp_path,
+            skip_isolated_recognition=False,
+        )
 
         assert len(results) == 1
         assert results[0].latex == "y_center = 1"
@@ -438,7 +450,13 @@ class TestPipelineFilteringOptions:
             predictions=[("y_valid = 1", 0.95)],
         )
         img = Image.new("RGB", (200, 200), (255, 255, 255))
-        results = pipe.process_page(img, left_ratio=0.2, right_ratio=0.2, output_dir=tmp_path)
+        results = pipe.process_page(
+            img,
+            left_ratio=0.2,
+            right_ratio=0.2,
+            output_dir=tmp_path,
+            skip_isolated_recognition=False,
+        )
 
         assert len(results) == 1
         assert results[0].latex == "y_valid = 1"
@@ -466,14 +484,18 @@ class TestPipelineDeliverablesAndManifest:
         assert manifest_file.is_file()
 
     def test_highres_png_dimensions(self, tmp_path: Path) -> None:
-        """Verifies exported crop has longest dimension scaled to 1600px (+-1px)."""
+        """Verifies exported crop has physical 300 DPI dimensions and DPI metadata."""
         pipe = _create_mock_pipeline()
         img = Image.new("RGB", (300, 200), (255, 255, 255))
         results = pipe.process_page(img, output_dir=tmp_path)
 
         assert len(results) == 1
         with Image.open(results[0].image_path) as im:
-            assert max(im.size) in (1599, 1600, 1601)
+            # Default box (10,20,110,50) + pad=4 -> 108x38 at 150 DPI -> 216x76 at 300 DPI
+            assert im.size == (216, 76)
+            dpi_x, dpi_y = im.info["dpi"]
+            assert dpi_x == pytest.approx(300.0, abs=1.0)
+            assert dpi_y == pytest.approx(300.0, abs=1.0)
 
     def test_manifest_schema_matches_contract(self, tmp_path: Path) -> None:
         """Verifies formulas.json manifest contains all FormulaResultContract keys."""
@@ -538,3 +560,239 @@ class TestPipelineResourceAndErrorHandling:
         pipe = _create_mock_pipeline()
         with pytest.raises(FileNotFoundError):
             pipe.process_document(tmp_path / "missing.pdf", output_dir=tmp_path)
+
+
+# ============================================================================
+# 9. TestPipelineEnhancementsIntegration (4 tests)
+# ============================================================================
+
+class TestPipelineEnhancementsIntegration:
+    """Integration tests for skip_isolated_recognition, inline whitelist, and number merging."""
+
+    def test_skip_isolated_recognition_default_bypasses_recognizer(self, tmp_path: Path) -> None:
+        """Isolated-only page must not call predict_crops or lazily instantiate recognizer."""
+        mock_det = MagicMock(spec=FormulaDetector)
+        mock_det.detect.return_value = [
+            FormulaDetectionContract(
+                box=(20.0, 20.0, 120.0, 60.0),
+                score=0.93,
+                category="isolated",
+                class_id=1,
+            )
+        ]
+        pipe = FormulaExtractionPipeline(detector=mock_det, recognizer=None)
+        img = Image.new("RGB", (300, 200), (255, 255, 255))
+        results = pipe.process_page(img, output_dir=tmp_path)
+
+        assert len(results) == 1
+        assert pipe._recognizer is None
+        assert results[0].latex == ""
+        assert results[0].confidence == 0.93
+        assert Path(results[0].image_path).is_file()
+
+    def test_mixed_inline_and_isolated_whitelist_and_skip_recognition(self, tmp_path: Path) -> None:
+        """
+        Isolated formula bypasses recognizer; simple inline (x^2) is filtered out;
+        complex inline (\\frac{a}{b}) is recognized and retained in reading order.
+        """
+        det_iso = FormulaDetectionContract(box=(10.0, 10.0, 210.0, 60.0), score=0.96, category="isolated", class_id=1)
+        det_simple_inline = FormulaDetectionContract(box=(10.0, 80.0, 60.0, 110.0), score=0.91, category="inline", class_id=0)
+        det_complex_inline = FormulaDetectionContract(box=(10.0, 130.0, 90.0, 170.0), score=0.94, category="inline", class_id=0)
+
+        mock_det = MagicMock(spec=FormulaDetector)
+        mock_det.detect.return_value = [det_iso, det_simple_inline, det_complex_inline]
+
+        mock_rec = MagicMock(spec=RecognitionPredictor)
+        # Aspect ratios of inline items: det_simple_inline AR ~ 1.53, det_complex_inline AR ~ 1.83
+        mock_rec.predict_crops.return_value = [
+            ("x^2", 0.90),
+            (r"\frac{a}{b}", 0.97),
+        ]
+
+        pipe = FormulaExtractionPipeline(detector=mock_det, recognizer=mock_rec)
+        img = Image.new("RGB", (300, 300), (255, 255, 255))
+        results = pipe.process_page(img, output_dir=tmp_path, skip_inline_recognition=False)
+
+        # predict_crops must be called ONLY with the 2 inline crops (isolated bypassed)
+        mock_rec.predict_crops.assert_called_once()
+        passed_crops = mock_rec.predict_crops.call_args.args[0]
+        assert len(passed_crops) == 2
+
+        assert [r.original_index for r in results] == [0, 2]
+        assert results[0].category == "isolated"
+        assert results[0].latex == ""
+        assert results[1].category == "inline"
+        assert results[1].latex == r"\frac{a}{b}"
+
+    def test_all_inline_filtered_out_returns_empty_without_images_dir(self, tmp_path: Path) -> None:
+        """If every inline formula is simple and gets filtered, return [] with no images/ folder."""
+        det_inline = FormulaDetectionContract(
+            box=(20.0, 20.0, 80.0, 50.0),
+            score=0.9,
+            category="inline",
+            class_id=0,
+        )
+        pipe = _create_mock_pipeline(detections=[det_inline], predictions=[("x^2", 0.95)])
+        out_dir = tmp_path / "all_filtered"
+        results = pipe.process_page(
+            Image.new("RGB", (200, 200), (255, 255, 255)),
+            output_dir=out_dir,
+            skip_inline_recognition=False,
+        )
+
+        assert results == []
+        assert not (out_dir / "images").exists()
+
+    def test_isolated_right_side_number_merged_into_png_only(self, tmp_path: Path) -> None:
+        """
+        B1: Right-side equation number (1.1) expands the exported 300 DPI PNG crop
+        while preserving original result.box and clean result.latex.
+        """
+        pdf_path = tmp_path / "eq_num.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        dpi = 150
+        scale = dpi / 72.0
+        # Draw formula rect at [100..260, 200..230] pt and "(1.1)" at x=420 pt
+        page.draw_rect(fitz.Rect(100, 200, 260, 230), color=(0, 0, 1), fill=(0, 0, 1))
+        page.insert_text((420, 220), "(1.1)", fontsize=12)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        orig_box = (100.0 * scale, 200.0 * scale, 260.0 * scale, 230.0 * scale)
+        det = FormulaDetectionContract(box=orig_box, score=0.96, category="isolated", class_id=1)
+        pipe = _create_mock_pipeline(detections=[det])
+
+        results = pipe.process_page(pdf_path, page_idx=0, dpi=dpi, output_dir=tmp_path / "out")
+        assert len(results) == 1
+        res = results[0]
+        assert res.box == orig_box
+        assert res.latex == ""
+
+        # Original width without number is 160pt -> 667px at 300 DPI;
+        # merged width reaches >= 420pt -> >= 320pt = 1333px at 300 DPI
+        with Image.open(res.image_path) as im:
+            assert im.width >= 1300
+            dpi_x, dpi_y = im.info["dpi"]
+            assert dpi_x == pytest.approx(300.0, abs=1.0)
+            assert dpi_y == pytest.approx(300.0, abs=1.0)
+
+    def test_skip_inline_recognition_default_uses_structural_classifier(self, tmp_path: Path) -> None:
+        """
+        Default skip_inline_recognition=True never touches recognizer, keeps complex
+        inline (√d_k) and isolated formulas, and filters out simple inline (d_k).
+        """
+        pdf_path = tmp_path / "inline_structural.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        dpi = 150
+        scale = dpi / 72.0
+
+        page.insert_text((60, 80), "Body prose baseline line for median calculation.", fontsize=11)
+        page.insert_text((100, 140), "√", fontname="china-t", fontsize=11)
+        page.insert_text((112, 140), "d", fontsize=11)
+        page.insert_text((119, 143), "k", fontsize=7)
+        page.insert_text((250, 140), "d", fontsize=11)
+        page.insert_text((257, 143), "k", fontsize=7)
+        page.draw_rect(fitz.Rect(100, 220, 220, 250), color=(0, 0, 0), fill=(0, 0, 0))
+        page.insert_text((480, 238), "(1.1)", fontsize=12)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        det_sqrt = FormulaDetectionContract(
+            box=(98.0 * scale, 126.0 * scale, 128.0 * scale, 146.0 * scale),
+            score=0.88,
+            category="inline",
+            class_id=0,
+        )
+        det_simple = FormulaDetectionContract(
+            box=(248.0 * scale, 128.0 * scale, 264.0 * scale, 146.0 * scale),
+            score=0.85,
+            category="inline",
+            class_id=0,
+        )
+        det_iso = FormulaDetectionContract(
+            box=(100.0 * scale, 220.0 * scale, 220.0 * scale, 250.0 * scale),
+            score=0.95,
+            category="isolated",
+            class_id=1,
+        )
+
+        mock_det = MagicMock(spec=FormulaDetector)
+        mock_det.detect.return_value = [det_sqrt, det_simple, det_iso]
+        pipe = FormulaExtractionPipeline(detector=mock_det, recognizer=None)
+
+        results = pipe.process_page(pdf_path, page_idx=0, dpi=dpi, output_dir=tmp_path / "out")
+        assert pipe._recognizer is None
+        assert len(results) == 2
+        assert results[0].category == "inline"
+        assert results[1].category == "isolated"
+
+    def test_stage_1_5_dedup_multiline_and_diagram_filter_end_to_end(self, tmp_path: Path) -> None:
+        """
+        Verifies Stage 1.5 combines nested dedup, multi-line isolated merging,
+        colored diagram filtering, and wrapped CJK prose tail removal end-to-end.
+        """
+        pdf_path = tmp_path / "stage_1_5.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        dpi = 150
+        scale = dpi / 72.0
+
+        # 2-line system (19.2) + redundant fragment inside line 1
+        page.insert_text((100, 115), "dx/dt = f(x, u)", fontsize=11)
+        page.insert_text((100, 138), "y(t) = g(x)", fontsize=11)
+        page.insert_text((480, 128), "(19.2)", fontsize=12)
+
+        # Colored diagram box at y=300..360pt
+        page.draw_rect(fitz.Rect(100, 300, 220, 340), color=(1, 0, 0), fill=(0, 0, 1))
+
+        # Wrapped prose tail at y=518pt
+        page.insert_text((60, 500), "線性系統之狀態更新方程式如下所示：", fontname="china-t", fontsize=11)
+        page.insert_text((60, 518), "Ax(t) + Bu(t)。", fontname="china-t", fontsize=11)
+        doc.save(str(pdf_path))
+        doc.close()
+
+        det_l1 = FormulaDetectionContract(
+            box=(96.0 * scale, 102.0 * scale, 220.0 * scale, 122.0 * scale),
+            score=0.92,
+            category="isolated",
+            class_id=1,
+        )
+        det_frag = FormulaDetectionContract(
+            box=(100.0 * scale, 104.0 * scale, 150.0 * scale, 120.0 * scale),
+            score=0.82,
+            category="isolated",
+            class_id=1,
+        )
+        det_l2 = FormulaDetectionContract(
+            box=(96.0 * scale, 127.0 * scale, 195.0 * scale, 145.0 * scale),
+            score=0.90,
+            category="isolated",
+            class_id=1,
+        )
+        det_diag = FormulaDetectionContract(
+            box=(96.0 * scale, 296.0 * scale, 224.0 * scale, 344.0 * scale),
+            score=0.87,
+            category="isolated",
+            class_id=1,
+        )
+        det_tail = FormulaDetectionContract(
+            box=(58.0 * scale, 505.0 * scale, 218.0 * scale, 522.0 * scale),
+            score=0.84,
+            category="isolated",
+            class_id=1,
+        )
+
+        mock_det = MagicMock(spec=FormulaDetector)
+        mock_det.detect.return_value = [det_l1, det_frag, det_l2, det_diag, det_tail]
+        pipe = FormulaExtractionPipeline(detector=mock_det, recognizer=None)
+
+        results = pipe.process_page(pdf_path, page_idx=0, dpi=dpi, output_dir=tmp_path / "out")
+        assert pipe._recognizer is None
+        assert len(results) == 1
+        assert results[0].category == "isolated"
+        # Merged box covers both lines [102..145] * scale
+        assert results[0].box[3] >= 144.0 * scale
+        with Image.open(results[0].image_path) as im:
+            assert im.width >= int((480.0 - 96.0) * (300.0 / 72.0))

@@ -369,7 +369,11 @@ class TestDenseTextSurroundStress:
 
         pipe = _create_mock_pipeline_with_boxes(boxes, predictions=bleeding_predictions)
         out_dir = tmp_path / "dense_out"
-        results = pipe.process_page(img, output_dir=out_dir)
+        results = pipe.process_page(
+            img,
+            output_dir=out_dir,
+            skip_isolated_recognition=False,
+        )
 
         assert len(results) == 3
         for r in results:

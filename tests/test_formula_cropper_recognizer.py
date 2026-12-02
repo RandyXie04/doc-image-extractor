@@ -732,17 +732,20 @@ class TestFormulaExporter:
     def test_export_highres_png_raster_lanczos(self):
         with tempfile.TemporaryDirectory() as td:
             out_file = Path(td) / "crop_raster.png"
-            # Wide aspect ratio crop: 200 x 50
+            # Wide aspect ratio crop: 200 x 50 at 150 DPI -> 400 x 100 at 300 DPI
             crop = Image.new("RGB", (200, 50), (255, 255, 255))
-            export_highres_png(out_file, crop, (10, 10, 210, 60), pdf_page=None, imgsz=1600)
+            export_highres_png(
+                out_file, crop, (10, 10, 210, 60), pdf_page=None, dpi=150.0, target_dpi=300
+            )
 
             with Image.open(out_file) as saved:
-                assert max(saved.size) == 1600
-                assert saved.size[0] == 1600  # Wide dimension scaled to exactly 1600
-                assert saved.size[1] == 400   # 50 * (1600 / 200) = 400
+                assert saved.size == (400, 100)
+                dpi_x, dpi_y = saved.info["dpi"]
+                assert dpi_x == pytest.approx(300.0, abs=1.0)
+                assert dpi_y == pytest.approx(300.0, abs=1.0)
 
-    def test_export_highres_png_vector_pymupdf_with_1px_rounding_guard(self):
-        """Tests PyMuPDF vector rendering and verifies the 1-pixel rounding guard."""
+    def test_export_highres_png_vector_pymupdf_with_physical_300_dpi(self):
+        """Tests PyMuPDF vector rendering at physical 300 DPI with embedded DPI metadata."""
         with tempfile.TemporaryDirectory() as td:
             # Create a synthetic single-page PDF with fitz
             doc = fitz.open()
@@ -750,15 +753,20 @@ class TestFormulaExporter:
             page.draw_rect(fitz.Rect(50, 100, 300, 180), color=(0, 0, 0))
 
             out_file = Path(td) / "crop_vector.png"
-            padded_box = (46, 96, 304, 184)  # 258 x 88 px
+            padded_box = (46, 96, 304, 184)  # 258 x 88 px at 150 DPI -> 516 x 176 px at 300 DPI
             crop_dummy = Image.new("RGB", (258, 88), (255, 255, 255))
 
-            export_highres_png(out_file, crop_dummy, padded_box, pdf_page=page, imgsz=1600)
+            export_highres_png(
+                out_file, crop_dummy, padded_box, pdf_page=page, dpi=150.0, target_dpi=300
+            )
             doc.close()
 
             with Image.open(out_file) as saved:
-                # The 1-pixel rounding guard strictly guarantees max(dim) == 1600
-                assert max(saved.size) == 1600
+                assert abs(saved.size[0] - 516) <= 2
+                assert abs(saved.size[1] - 176) <= 2
+                dpi_x, dpi_y = saved.info["dpi"]
+                assert dpi_x == pytest.approx(300.0, abs=1.0)
+                assert dpi_y == pytest.approx(300.0, abs=1.0)
 
     def test_export_formula_result_and_manifest(self):
         with tempfile.TemporaryDirectory() as td:
@@ -795,7 +803,10 @@ class TestFormulaExporter:
             assert "<math" in res.mathml
             assert Path(res.image_path).exists()
             with Image.open(res.image_path) as im:
-                assert max(im.size) == 1600
+                assert im.size == (336, 116)
+                dpi_x, dpi_y = im.info["dpi"]
+                assert dpi_x == pytest.approx(300.0, abs=1.0)
+                assert dpi_y == pytest.approx(300.0, abs=1.0)
 
             # Test batch export with JSON manifest
             results = export_formula_results(
