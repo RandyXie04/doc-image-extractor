@@ -1336,6 +1336,24 @@ def _extract_vertical_segments(page: Any, page_w: float) -> List[Tuple[float, fl
     return v_segments
 
 
+def find_bordered_pymupdf_tables(page: Any) -> Any:
+    """
+    Run deterministic vector-line bordered table detection via PyMuPDF ``page.find_tables()``.
+
+    PyMuPDF 2.x defaults ``use_layout=True``, which invokes ``pymupdf-layout`` and can
+    fabricate text-based tables over borderless three-line tables (三線表) or suppress
+    bordered vector grids missed by the layout model. Passing ``use_layout=False``
+    preserves deterministic line-based detection while falling back cleanly for PyMuPDF 1.x
+    and minimal test doubles whose ``find_tables()`` accepts no keyword arguments.
+    """
+    try:
+        return page.find_tables(use_layout=False)
+    except TypeError as exc:
+        if "use_layout" not in str(exc) and "keyword" not in str(exc):
+            raise
+        return page.find_tables()
+
+
 def _extract_valid_bordered_table_bboxes(
     page: Any,
     page_w: float,
@@ -1343,7 +1361,7 @@ def _extract_valid_bordered_table_bboxes(
 ) -> List[Tuple[float, float, float, float]]:
     """Returns bboxes of valid bordered tables detected by PyMuPDF page.find_tables()."""
     try:
-        tabs = page.find_tables()
+        tabs = find_bordered_pymupdf_tables(page)
     except Exception:
         return []
     if not (tabs and getattr(tabs, "tables", None)):

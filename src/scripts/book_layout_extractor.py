@@ -52,6 +52,7 @@ try:
         build_table_span_grid,
         clean_table_cell_text,
         extract_cell_text_with_scripts,
+        find_bordered_pymupdf_tables,
         is_continuation_table_marker,
         is_standalone_page_number_text,
         is_valid_pymupdf_table,
@@ -68,6 +69,7 @@ except ImportError:
             build_table_span_grid,
             clean_table_cell_text,
             extract_cell_text_with_scripts,
+            find_bordered_pymupdf_tables,
             is_continuation_table_marker,
             is_standalone_page_number_text,
             is_valid_pymupdf_table,
@@ -82,6 +84,7 @@ except ImportError:
         build_table_span_grid = None
         clean_table_cell_text = None
         extract_cell_text_with_scripts = None
+        find_bordered_pymupdf_tables = None
         is_continuation_table_marker = None
         is_standalone_page_number_text = None
         is_valid_pymupdf_table = None
@@ -1183,7 +1186,11 @@ def _is_valid_bordered_table(t: Any, page_w: float, page_h: float) -> bool:
 def _detect_bordered_page_tables(page: Any, page_w: float, page_h: float, table_bboxes: List[Any]) -> List[Any]:
     page_tables: List[Any] = []
     try:
-        tabs = page.find_tables()
+        tabs = (
+            find_bordered_pymupdf_tables(page)
+            if find_bordered_pymupdf_tables is not None
+            else page.find_tables()
+        )
     except Exception:
         return page_tables
     if not (tabs and tabs.tables):

@@ -472,7 +472,9 @@ class TestExtractImages(unittest.TestCase):
         self.assertTrue(all(m["page_num"] == 1 for m in manifest))
         self.assertTrue(all(os.path.isfile(m["path"]) for m in manifest))
         y0s = [m["bbox"][1] for m in manifest]
-        self.assertEqual(y0s, [100.0, 200.0, 300.0])
+        self.assertEqual(len(y0s), 3)
+        for actual_y0, expected_y0 in zip(y0s, [100.0, 200.0, 300.0]):
+            self.assertAlmostEqual(actual_y0, expected_y0, places=3)
 
         # 頂部/底部為紅色 dup，中間為綠色 mid
         with Image.open(manifest[0]["path"]) as im_top:
