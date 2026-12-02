@@ -31,6 +31,19 @@
     });
 
     /**
+     * Extract pure filename (basename) so host directory paths are never exposed in UI.
+     * @param {unknown} rawPath
+     * @param {string} fallback
+     * @returns {string}
+     */
+    function extractBasename(rawPath, fallback) {
+        const normalized = String(rawPath ?? '').trim().replace(/[\\/]+$/, '');
+        if (!normalized) return fallback;
+        const base = normalized.split(/[\\/]/).pop();
+        return base || fallback;
+    }
+
+    /**
      * @param {string} title
      * @param {string} message
      * @param {string} [retryHandler]
@@ -102,6 +115,7 @@
 
             if (result.status === 'success') {
                 restore();
+                const savedName = extractBasename(result.saved_path, filename || label || '');
                 if (mountEl) {
                     let info = /** @type {HTMLElement | null} */ (mountEl.querySelector('.saved-info'));
                     if (!info) {
@@ -114,7 +128,7 @@
                     info.style.alignItems = 'center';
                     info.style.flexWrap = 'wrap';
                     info.style.gap = '8px';
-                    info.innerHTML = `<div style="min-width:0; flex:1 1 auto;"><strong>${tb.escape(label || filename)} 已儲存到</strong><div class="path-box">${tb.escape(result.saved_path)}</div></div>`;
+                    info.innerHTML = `<div style="min-width:0; flex:1 1 auto;"><strong>${tb.escape(label || filename)} 已儲存</strong><div class="path-box">${tb.escape(savedName)}</div></div>`;
                     const open = document.createElement('button');
                     open.type = 'button';
                     open.className = 'btn btn-secondary btn-sm';
@@ -122,7 +136,7 @@
                     open.onclick = () => openFolder(result.saved_path);
                     info.appendChild(open);
                 } else {
-                    tb.notify('已儲存：' + result.saved_path, 'success');
+                    tb.notify('已儲存：' + savedName, 'success');
                 }
             } else if (result.status === 'cancelled') {
                 restore();

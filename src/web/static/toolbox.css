@@ -1526,7 +1526,20 @@ details.disclosure summary {
 [data-theme="dark"] .step-desc,
 [data-theme="dark"] .empty-subtitle,
 [data-theme="dark"] .file-desc,
-[data-theme="dark"] .dropzone-sub {
+[data-theme="dark"] .dropzone-sub,
+[data-theme="dark"] .page-lead,
+[data-theme="dark"] .back-link,
+[data-theme="dark"] .file-chip small,
+[data-theme="dark"] .progress-meta,
+[data-theme="dark"] .result-note,
+[data-theme="dark"] .stat span,
+[data-theme="dark"] .crop-legend,
+[data-theme="dark"] .pager,
+[data-theme="dark"] .modal-status,
+[data-theme="dark"] .data-table th,
+[data-theme="dark"] .cell-empty,
+[data-theme="dark"] .cell-sample,
+[data-theme="dark"] details.disclosure summary {
     color: var(--text-hint, #b8c0d9);
 }
 
