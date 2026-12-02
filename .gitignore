@@ -79,6 +79,7 @@ backup_originals/
 
 # Test artifacts & Temporary outputs (測試產物與樣本隔離)
 tests/output/
+tests/fix-plan/
 tests/fixtures/*.pdf
 tests/fixtures/*.docx
 tests/fixtures/*.md

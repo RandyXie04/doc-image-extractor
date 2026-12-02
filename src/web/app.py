@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 
 from config import CFG, PATHS
 from src.utils.file_guard import (
+    DEFAULT_PROTECTED_NAMES,
     MaxBodySizeMiddleware,
     purge_expired_files,
     purge_in_memory_records,
@@ -106,7 +107,7 @@ def run_full_cleanup() -> dict:
     deleted_files_count = purge_expired_files(
         target_dirs=target_dirs,
         max_age_seconds=max_age_seconds,
-        protected_names={".gitkeep", "README.md", "user_template.docx", "template.docx"},
+        protected_names=DEFAULT_PROTECTED_NAMES,
         active_paths=active_paths,
     )
 

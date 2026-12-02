@@ -11,13 +11,22 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Iterable, Set, Optional
+from typing import AbstractSet, FrozenSet, Iterable, Optional
 
 from fastapi import UploadFile, HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 CHUNK_SIZE = 64 * 1024  # 64 KB
+
+DEFAULT_PROTECTED_NAMES: FrozenSet[str] = frozenset({
+    ".gitkeep",
+    "README.md",
+    "user_template.docx",
+    "template.docx",
+    "crash_history.txt",
+    "server_last_crash.txt",
+})
 
 
 class MaxBodySizeMiddleware(BaseHTTPMiddleware):
@@ -90,8 +99,8 @@ async def save_upload_file_safely(
 def purge_expired_files(
     target_dirs: Iterable[Path],
     max_age_seconds: int = 86400,
-    protected_names: Set[str] = frozenset({".gitkeep", "README.md", "user_template.docx", "template.docx"}),
-    active_paths: Set[Path] = frozenset(),
+    protected_names: AbstractSet[str] = DEFAULT_PROTECTED_NAMES,
+    active_paths: AbstractSet[Path] = frozenset(),
 ) -> int:
     """
     24 小時無日誌檔案銷毀器：
@@ -101,7 +110,7 @@ def purge_expired_files(
     """
     now = time.time()
     deleted_count = 0
-    resolved_active: Set[Path] = set()
+    resolved_active: set[Path] = set()
     for p in active_paths:
         if p:
             try:
@@ -145,7 +154,7 @@ def purge_expired_files(
 def purge_in_memory_records(
     records_dict: dict,
     max_age_seconds: int = 86400,
-    active_keys: Set[str] = frozenset(),
+    active_keys: AbstractSet[str] = frozenset(),
 ) -> int:
     """
     記憶體狀態清理器：

@@ -137,13 +137,50 @@ class TestWave2ArchitectureFixes(unittest.TestCase):
         self.assertTrue(task_data["zip_file"].endswith(expected_stem), f"Expected isolated zip, got {task_data['zip_file']}")
         self.assertTrue(Path(task_data["zip_file"]).exists())
 
-    def test_wave2_2_gpu_semaphore_protection(self):
+    async def test_wave2_2_gpu_semaphore_protection(self):
         """AUD-06: Ensure GPU semaphore is acquired during VLM continuation in POD router."""
+        import shutil
+        import uuid
+        from types import SimpleNamespace
         from src.web.routers.pod_router import pod_3_propagate_and_validate
 
         sem = get_gpu_semaphore()
-        self.assertIsNotNone(sem)
         self.assertEqual(sem._value, 1)
+
+        session_id = f"test_sem_{uuid.uuid4().hex[:8]}"
+        session_dir = PATHS.output_dir / "pod_workspaces" / session_id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        observed_values = []
+
+        def fake_propagate(**kwargs):
+            observed_values.append(sem._value)
+            out_docx = session_dir / "out.docx"
+            out_docx.write_bytes(b"dummy")
+            report = SimpleNamespace(
+                status="GREEN",
+                is_valid=True,
+                violations=[],
+                model_dump=lambda: {"status": "GREEN", "is_valid": True, "violations": []},
+            )
+            return out_docx, report, None
+
+        try:
+            with patch("src.web.routers.pod_router.propagate_and_validate_session", side_effect=fake_propagate):
+                res = await pod_3_propagate_and_validate(
+                    session_id=session_id,
+                    engine_mode="rule_first",
+                    template_file=None,
+                    blueprint_json=None,
+                    model=None,
+                    max_continuation_sections=None,
+                    manual_boundary_anchor=None,
+                    manual_boundary_idx=None,
+                )
+            self.assertEqual(res.status, "GREEN")
+            self.assertEqual(observed_values, [0])
+            self.assertEqual(sem._value, 1)
+        finally:
+            shutil.rmtree(session_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":
