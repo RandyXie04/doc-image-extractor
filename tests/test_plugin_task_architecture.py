@@ -169,6 +169,7 @@ def test_05_system_plugins_api_endpoint(client):
     assert "founder_repair" in ids
     assert "extract_images" in ids
     assert "formula_extraction" in ids
+    assert "latex_studio" in ids
     assert "proofreading" not in ids  # disabled by default
 
     # 2. Include disabled
@@ -189,9 +190,12 @@ def test_05_system_plugins_api_endpoint(client):
     res_aux = client.get("/api/system/plugins?category=auxiliary_task")
     assert res_aux.status_code == 200
     aux_items = res_aux.json()["plugins"]
-    assert len(aux_items) >= 3
+    assert len(aux_items) >= 4
     for item in aux_items:
         assert item["category"] == "auxiliary_task"
+    latex_item = next((item for item in aux_items if item["id"] == "latex_studio"), None)
+    assert latex_item is not None
+    assert latex_item["entry_url"] == "/static/latex_studio.html"
 
 
 def test_06_dynamic_hot_plugging_reflected_in_api(client):

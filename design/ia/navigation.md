@@ -7,7 +7,7 @@ Canonical navigation structure implemented by `src/web/static/sidebar.js` and hy
 1. **Brand Header** (`#sidebar > a.brand`): Links to `/` (`轉檔工具箱`).
 2. **Zone 1 — Primary Navigation** (`<nav id="sidebarPrimaryNav" aria-label="主導覽">`):
    - **核心工作流程** (`#mainNavList`): Renders enabled `core_typesetting` plugins (`全自動整稿`, `POD 整稿`) at top level with zero accordion gating.
-   - **專項輔助工具** (`#auxNavGroup`): Collapsible navigation group rendering enabled `auxiliary_task` plugins (`方正修復`, `圖片提取`, `公式提取`).
+   - **專項輔助工具** (`#auxNavGroup`): Collapsible navigation group rendering enabled `auxiliary_task` plugins (`方正修復`, `圖片提取`, `公式提取`, `LaTeX 公式工坊`).
 3. **Zone 2 — Workspace Tools & Documentation** (`<div id="sidebarWorkspaceTools" role="region" aria-label="工作區工具與文件">`):
    - `外觀主題` toggle (`#themeToggleBtn`) synced via `src/web/static/js/sidebar/theme_manager.js`.
    - `操作指南與文件` trigger (`#openDocCenterBtn`) opening `#docViewerModal`.

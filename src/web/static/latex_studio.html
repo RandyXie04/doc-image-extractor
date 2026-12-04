@@ -1,0 +1,3754 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LaTeX 公式工坊 - 轉檔工具箱</title>
+
+  <!-- 安全強化：限制外部腳本來源、鎖定 CSP 與 Referrer 不外洩 -->
+  <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'self' data: blob:; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' data: https://cdn.jsdelivr.net; img-src 'self' data: blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*;" />
+
+  <!-- Theme FOUC prevention (syncs with sidebar theme_manager.js) -->
+  <script>(function(){const u=new URLSearchParams(window.location.search).get('theme');const t=(u==='dark'||u==='light')?u:(localStorage.getItem('app-theme')||'light');document.documentElement.setAttribute('data-theme',t);})();</script>
+
+  <!-- Core Web Server Design System -->
+  <link rel="stylesheet" href="/static/sidebar.css" />
+  <link rel="stylesheet" href="/static/toolbox.css" />
+
+  <!-- Progressive Enhancement KaTeX CDN (官方 SRI SHA-384 驗證) -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"
+    integrity="sha384-nB0miv6/jRmo5UMMR1wu3Gz6NLsoTkbqJghGIsx//Rlm+ZU03BU6SQNC66uf4l5+" crossorigin="anonymous"
+    onerror="this.onerror=null;window.__katexCssFailed=true;">
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"
+    integrity="sha384-7zkQWkzuo3B5mTepMUcHkMB5jZaolc2xDwL6VFqjFALcbeS9Ggm/Yr2r3Dy4lfFg" crossorigin="anonymous"
+    onerror="this.onerror=null;window.__katexJsFailed=true;"></script>
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/mhchem.min.js"
+    integrity="sha384-ifpG+NlgMq0kvOSGqGQxW1mJKpjjMDmZdpKGq3tbvD3WPhyshCEEYClriK/wRVU0" crossorigin="anonymous"
+    onerror="this.onerror=null;"></script>
+
+  <style>
+    /* Scoped LaTeX Studio styles consuming canonical sidebar.css tokens */
+    .ls-workbench {
+      --ls-font-math: "Cambria Math", "Latin Modern Math", "STIX Two Math", "Times New Roman", serif;
+      width: 100%;
+    }
+
+    .ls-page-head {
+      margin-bottom: 1rem;
+      padding-bottom: 0.85rem;
+    }
+
+    .ls-head-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .ls-head-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .ls-icon {
+      width: 1rem;
+      height: 1rem;
+      display: inline-block;
+      vertical-align: middle;
+      stroke-width: 2;
+      stroke: currentColor;
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex-shrink: 0;
+    }
+
+    .ls-icon-sm {
+      width: 0.875rem;
+      height: 0.875rem;
+    }
+
+    .ls-icon-lg {
+      width: 1.25rem;
+      height: 1.25rem;
+    }
+
+    .ls-mono {
+      font-family: var(--font-mono);
+    }
+
+    .ls-math-font {
+      font-family: var(--ls-font-math);
+    }
+
+    .ls-truncate {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ls-sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    /* Compact semantic button variants (scoped so global .btn is preserved) */
+    .ls-workbench .btn-xs,
+    .ls-dialog .btn-xs {
+      padding: 5px 10px;
+      font-size: 0.8rem;
+      border-radius: var(--radius-sm);
+    }
+
+    .ls-btn-success {
+      background: var(--success);
+      color: var(--success-fg);
+      border-color: transparent;
+    }
+
+    .ls-btn-success:hover:not(:disabled) {
+      filter: brightness(0.95);
+    }
+
+    .ls-btn-warning {
+      background: var(--warning-soft);
+      color: var(--text);
+      border-color: var(--warning-orange);
+    }
+
+    .ls-btn-warning:hover:not(:disabled) {
+      background: var(--surface-hover);
+    }
+
+    .ls-btn-danger {
+      background: var(--danger-soft);
+      color: var(--danger);
+      border-color: var(--danger);
+    }
+
+    .ls-btn-danger:hover:not(:disabled) {
+      background: var(--danger);
+      color: var(--danger-fg);
+    }
+
+    .ls-btn-copied {
+      background: var(--success) !important;
+      color: var(--success-fg) !important;
+      border-color: var(--success) !important;
+    }
+
+    .ls-status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      background: var(--warning-orange);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .ls-status-dot.is-ready {
+      background: var(--success);
+    }
+
+    /* Compact inputs/selects overriding toolbox.css width: 100% */
+    .ls-select-compact {
+      width: auto !important;
+      min-width: 0;
+      padding: 5px 10px;
+      font-size: 0.82rem;
+    }
+
+    .ls-input-key-wrap {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .ls-input-password {
+      width: 100%;
+      padding: 6px 34px 6px 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+    }
+
+    .ls-input-password:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .ls-input-key-inline {
+      width: 220px;
+    }
+
+    .ls-eye-btn {
+      position: absolute;
+      right: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 26px;
+      height: 26px;
+      padding: 0;
+      background: transparent;
+      border: none;
+      border-radius: var(--radius-sm);
+      color: var(--text-hint);
+      cursor: pointer;
+    }
+
+    .ls-eye-btn:hover {
+      color: var(--text);
+      background: var(--surface-2);
+    }
+
+    .ls-textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--text);
+      font-family: var(--font-mono);
+      font-size: 0.9rem;
+      line-height: 1.6;
+      resize: vertical;
+    }
+
+    .ls-textarea:focus {
+      outline: none;
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-ring);
+    }
+
+    .ls-textarea-output {
+      border: none;
+      border-radius: 0;
+      background: transparent;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      resize: none;
+      min-height: 175px;
+    }
+
+    .ls-textarea-output:focus {
+      box-shadow: none;
+    }
+
+    /* Quick API Bar */
+    .ls-api-bar {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 0.65rem 0.9rem;
+      margin-bottom: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .ls-api-bar-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .ls-api-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    /* Alert / Guard Banners */
+    .ls-guard-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: var(--radius-sm);
+      background: var(--warning-soft);
+      border: 1px solid var(--warning-orange);
+      color: var(--text);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .ls-error-box {
+      padding: 0.7rem 0.85rem;
+      border-radius: var(--radius-sm);
+      background: var(--danger-soft);
+      border: 1px solid var(--danger);
+      color: var(--danger);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      white-space: pre-wrap;
+    }
+
+    /* 2-Column Adaptive Workspace Grid */
+    .ls-workspace {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .ls-workspace.is-stacked {
+      grid-template-columns: 1fr;
+    }
+
+    .ls-column {
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      min-width: 0;
+    }
+
+    .ls-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-resting);
+      overflow: hidden;
+    }
+
+    .ls-card-padded {
+      padding: 0.9rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    /* WAI-ARIA Tabs */
+    .ls-tablist-bar {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.5rem 0.75rem 0;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+    }
+
+    .ls-main-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 0.5rem 0.75rem;
+      background: transparent;
+      border: 1px solid transparent;
+      border-bottom: 2px solid transparent;
+      border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+      color: var(--text-hint);
+      font-size: 0.82rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .ls-main-tab:hover {
+      background: var(--surface-hover);
+      color: var(--text);
+    }
+
+    .ls-main-tab.is-active {
+      background: var(--surface);
+      color: var(--accent);
+      border-color: var(--border);
+      border-bottom-color: var(--accent);
+      font-weight: 600;
+    }
+
+    .ls-tab-count {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 9999px;
+      font-size: 0.72rem;
+      font-weight: 700;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .ls-tabpanel {
+      padding: 0.9rem 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    /* OCR Tab Grid & Dropzone */
+    .ls-ocr-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 0.9rem;
+      align-items: stretch;
+    }
+
+    .ls-dropzone {
+      position: relative;
+      flex: 1;
+      min-height: 195px;
+      margin-bottom: 0;
+      padding: 0.9rem;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      background: var(--surface-2);
+      border: 2px dashed var(--border);
+      border-radius: var(--radius-md);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+
+    .ls-dropzone:hover,
+    .ls-dropzone.dragover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .ls-upload-empty {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 0.75rem;
+    }
+
+    .ls-upload-icon-box {
+      width: 44px;
+      height: 44px;
+      border-radius: var(--radius-md);
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .ls-upload-preview {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.6rem;
+    }
+
+    /* White canvas kept intentionally for OCR ink contrast in dark mode */
+    .ls-ocr-preview-frame {
+      position: relative;
+      width: 100%;
+      max-height: 150px;
+      overflow: hidden;
+      border-radius: var(--radius-sm);
+      background: #ffffff;
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px;
+    }
+
+    .ls-ocr-preview-frame img {
+      max-height: 135px;
+      max-width: 100%;
+      object-fit: contain;
+      transition: transform 0.2s ease;
+    }
+
+    .ls-ocr-preview-meta {
+      width: 100%;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+      font-size: 0.76rem;
+    }
+
+    .ls-ocr-meta-name {
+      max-width: 140px;
+      color: var(--text-hint);
+    }
+
+    .ls-ocr-right {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .ls-sample-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.5rem;
+    }
+
+    .ls-check-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .ls-check-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .ls-status-note {
+      font-size: 0.76rem;
+      text-align: center;
+      color: var(--text-secondary);
+    }
+
+    /* Symbol Palette */
+    .ls-symbol-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.375rem;
+      padding-bottom: 0.5rem;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .ls-symbol-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
+      gap: 0.5rem;
+      max-height: 220px;
+      overflow-y: auto;
+      padding: 4px;
+    }
+
+    .ls-symbol-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 44px;
+      padding: 6px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      color: var(--text);
+      cursor: pointer;
+      transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+    }
+
+    .ls-symbol-btn:hover {
+      transform: translateY(-1px);
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    /* AI Helper & History */
+    .ls-row-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.45rem;
+    }
+
+    .ls-row-between {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+    }
+
+    .ls-input-flex {
+      flex: 1 1 200px;
+      min-width: 0;
+    }
+
+    .ls-explain-box {
+      padding: 0.75rem;
+      max-height: 160px;
+      overflow-y: auto;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-size: 0.84rem;
+      line-height: 1.6;
+      color: var(--text);
+      white-space: pre-wrap;
+    }
+
+    .ls-list-scroll {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+      max-height: 220px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+
+    .ls-list-item {
+      padding: 0.5rem 0.75rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.65rem;
+    }
+
+    .ls-list-item-main {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .ls-list-item-main.is-clickable {
+      cursor: pointer;
+    }
+
+    .ls-list-item-label {
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--text-hint);
+    }
+
+    .ls-list-item-title {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .ls-list-item-code {
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+
+    .ls-history-code {
+      font-size: 0.76rem;
+      color: var(--text-hint);
+    }
+
+    /* Editor Toolbar */
+    .ls-toolbar-divider {
+      padding-bottom: 0.55rem;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .ls-range-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .ls-range-sm {
+      width: 56px;
+    }
+
+    .ls-range-md {
+      width: 72px;
+    }
+
+    .ls-zoom-readout {
+      width: 38px;
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    /* Live Preview Viewport */
+    .ls-section-heading {
+      font-size: 0.84rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .ls-status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 9999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text-hint);
+    }
+
+    .ls-status-pill.is-success {
+      background: var(--success-soft);
+      color: var(--success);
+      border-color: var(--success);
+    }
+
+    .ls-status-pill.is-warning {
+      background: var(--warning-soft);
+      color: var(--text);
+      border-color: var(--warning-orange);
+    }
+
+    .ls-status-pill.is-primary {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .ls-preview-viewport {
+      min-height: 165px;
+      max-height: 320px;
+      overflow: auto;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      color: var(--text);
+      background-color: var(--surface);
+      background-size: 20px 20px;
+      background-image:
+        linear-gradient(to right, rgba(15, 108, 189, 0.08) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 108, 189, 0.08) 1px, transparent 1px);
+    }
+
+    :root[data-theme="dark"] .ls-preview-viewport {
+      background-image:
+        linear-gradient(to right, rgba(189, 147, 249, 0.14) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(189, 147, 249, 0.14) 1px, transparent 1px);
+    }
+
+    .ls-render-target {
+      text-align: center;
+      transition: transform 0.15s ease;
+      transform-origin: center;
+    }
+
+    .ls-render-target .katex-display {
+      margin: 0.5em 0 !important;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    /* Dual Output Hub */
+    .ls-dual-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 0.75rem;
+    }
+
+    .ls-output-box {
+      display: flex;
+      flex-direction: column;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+
+    .ls-output-head {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.45rem 0.6rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem;
+    }
+
+    .ls-word-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.65rem;
+    }
+
+    .ls-word-btn {
+      padding: 0.85rem;
+      text-align: center;
+    }
+
+    /* Native <dialog> Modals */
+    dialog.ls-dialog {
+      margin: auto;
+      padding: 0;
+      width: min(94vw, 540px);
+      max-height: 88vh;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: var(--shadow-modal);
+      overflow: hidden;
+    }
+
+    dialog.ls-dialog-sm {
+      width: min(94vw, 460px);
+    }
+
+    dialog.ls-dialog[open] {
+      display: flex;
+      flex-direction: column;
+    }
+
+    dialog.ls-dialog::backdrop {
+      background: rgba(15, 23, 42, 0.58);
+      backdrop-filter: blur(2px);
+    }
+
+    .ls-dialog-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.75rem 1rem;
+      background: var(--surface-2);
+      border-bottom: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .ls-dialog-head h2 {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .ls-dialog-body {
+      padding: 1rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+      overflow-y: auto;
+      font-size: 0.86rem;
+    }
+
+    .ls-dialog-field {
+      display: flex;
+      flex-direction: column;
+      gap: 0.35rem;
+    }
+
+    .ls-dialog-field label {
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .ls-dialog-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.75rem 1rem;
+      background: var(--surface-2);
+      border-top: 1px solid var(--border);
+      flex-shrink: 0;
+    }
+
+    .ls-dialog-foot-end {
+      justify-content: flex-end;
+    }
+
+    .ls-test-result {
+      padding: 0.65rem 0.75rem;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      font-size: 0.8rem;
+      font-weight: 600;
+    }
+
+    .ls-test-result.is-ok {
+      border-color: var(--success);
+      background: var(--success-soft);
+      color: var(--success);
+    }
+
+    .ls-test-result.is-err {
+      border-color: var(--danger);
+      background: var(--danger-soft);
+      color: var(--danger);
+    }
+
+    .ls-shortcut-row {
+      padding: 0.5rem 0.75rem;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .ls-shortcut-row kbd {
+      padding: 2px 6px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text);
+    }
+
+    @media (max-width: 1023px) {
+      .ls-workspace {
+        grid-template-columns: 1fr;
+      }
+      .ls-input-key-inline {
+        width: 180px;
+      }
+    }
+
+    @media (pointer: coarse) {
+      .ls-workbench .btn-xs,
+      .ls-main-tab,
+      .ls-symbol-btn,
+      .ls-dialog .btn-xs {
+        min-height: 44px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ls-render-target,
+      .ls-ocr-preview-frame img,
+      .ls-symbol-btn,
+      .ls-dropzone,
+      .ls-main-tab {
+        transition: none !important;
+      }
+    }
+  </style>
+</head>
+
+<body>
+  <div class="workbench-container ls-workbench">
+    <header class="page-head ls-page-head">
+      <a href="/" class="back-link">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="m15 18-6-6 6-6" />
+        </svg>
+        返回工具箱
+      </a>
+      <div class="ls-head-bar">
+        <h1>LaTeX 公式工坊</h1>
+        <div class="ls-head-actions">
+          <button id="btnOpenApiModal" type="button" class="btn btn-sm btn-xs ls-btn-warning">
+            <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="m21 2-2 2m-1.5 1.5L14 9l-1.5-1.5L11 9l-1.5-1.5L8 9l-1.5-1.5L5 9l-1.5-1.5L2 9l2 2 1.5-1.5L7 11l1.5-1.5L10 11l1.5-1.5L13 11l1.5-1.5 5.5 5.5 2-2z" />
+              <circle cx="7.5" cy="15.5" r="5.5" />
+            </svg>
+            <span id="apiStatusLabel">設定 API Key</span>
+            <span id="apiStatusDot" class="ls-status-dot" aria-hidden="true"></span>
+          </button>
+
+          <button id="btnLoadSampleMenu" type="button" class="btn btn-secondary btn-sm btn-xs">
+            <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+            </svg>
+            <span>切換範例圖</span>
+          </button>
+
+          <button id="btnToggleLayout" type="button" class="btn btn-secondary btn-sm btn-xs" aria-pressed="true">
+            <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <rect width="18" height="18" x="3" y="3" rx="2" />
+              <path d="M12 3v18" />
+            </svg>
+            <span id="layoutLabel">左右並排</span>
+          </button>
+
+          <button id="btnOpenShortcutsModal" type="button" class="btn btn-secondary btn-sm btn-xs">
+            <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" />
+              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+              <path d="M12 17h.01" />
+            </svg>
+            <span>快捷鍵 [?]</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Inline Quick API Key Bar -->
+    <section id="quickApiBar" class="ls-api-bar" aria-label="AI 模型與金鑰快速設定">
+      <div class="ls-api-bar-row">
+        <div class="ls-api-controls">
+          <label for="quickProviderSelect" class="ls-sr-only">AI 供應商</label>
+          <select id="quickProviderSelect" class="ls-select-compact" aria-label="選擇 AI 供應商">
+            <option value="gemini">Google Gemini</option>
+            <option value="openai">OpenAI</option>
+            <option value="anthropic">Anthropic Claude</option>
+            <option value="custom">OpenAI 相容端點</option>
+          </select>
+
+          <label for="quickModelSelect" class="ls-sr-only">模型</label>
+          <select id="quickModelSelect" class="ls-select-compact ls-mono" aria-label="選擇模型">
+            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            <option value="gemini-4-argon">gemini-4-argon</option>
+            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
+            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+          </select>
+
+          <div class="ls-input-key-wrap">
+            <label for="quickApiKeyInput" class="ls-sr-only">API Key</label>
+            <input id="quickApiKeyInput" type="password" placeholder="貼上 API Key"
+              class="ls-input-password ls-input-key-inline" autocomplete="off" />
+            <button id="btnToggleQuickKeyMask" type="button" class="ls-eye-btn" aria-label="顯示或隱藏金鑰"
+              aria-pressed="false" title="顯示/隱藏金鑰">
+              <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                <circle cx="12" cy="12" r="3" />
+              </svg>
+            </button>
+          </div>
+
+          <button id="btnSaveQuickKey" type="button" class="btn btn-primary btn-sm btn-xs">儲存金鑰</button>
+          <button id="btnOpenAdvancedApi" type="button" class="btn btn-secondary btn-sm btn-xs">連線設定 / 測試</button>
+        </div>
+
+        <button id="btnPanicWipeKey" type="button" class="btn btn-sm btn-xs ls-btn-danger">清除金鑰</button>
+      </div>
+
+      <!-- Proactive API Key Guard Banner -->
+      <div id="apiKeyGuardBanner" class="ls-guard-banner" role="status" aria-live="polite" hidden>
+        <span id="apiKeyGuardText"></span>
+        <button id="btnAutoFixApiKeyProvider" type="button" class="btn btn-sm btn-xs ls-btn-warning">自動修正供應商與空白</button>
+      </div>
+    </section>
+
+    <!-- Main Workspace Container (sidebar.js wraps body children in the single main-content landmark) -->
+    <div id="workspaceGrid" class="ls-workspace">
+
+      <!-- LEFT PANEL: Input, Image Upload OCR & LaTeX Editor -->
+      <section id="inputColumn" class="ls-column" aria-label="公式輸入與編輯區">
+
+        <!-- Mode Switcher Card -->
+        <div class="ls-card">
+          <div class="ls-tablist-bar" role="tablist" aria-label="輸入工作區模式">
+            <button type="button" id="mainTab-ocr" role="tab" aria-selected="true" aria-controls="tabContent-ocr"
+              tabindex="0" data-main-tab="ocr" class="main-tab-btn ls-main-tab is-active">
+              <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M3 7V5a2 2 0 0 1 2-2h2" />
+                <path d="M17 3h2a2 2 0 0 1 2 2v2" />
+                <path d="M21 17v2a2 2 0 0 1-2 2h-2" />
+                <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
+                <path d="M7 8h10" />
+                <path d="M7 12h10" />
+                <path d="M7 16h6" />
+              </svg>
+              <span>圖片公式識別 (OCR)</span>
+            </button>
+            <button type="button" id="mainTab-symbols" role="tab" aria-selected="false"
+              aria-controls="tabContent-symbols" tabindex="-1" data-main-tab="symbols" class="main-tab-btn ls-main-tab">
+              <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M18 7V4H6l6 8-6 8h12v-3" />
+              </svg>
+              <span>符號與矩陣面板</span>
+            </button>
+            <button type="button" id="mainTab-ai-helper" role="tab" aria-selected="false"
+              aria-controls="tabContent-ai-helper" tabindex="-1" data-main-tab="ai-helper"
+              class="main-tab-btn ls-main-tab">
+              <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+              </svg>
+              <span>AI 生成與除錯</span>
+            </button>
+            <button type="button" id="mainTab-history" role="tab" aria-selected="false"
+              aria-controls="tabContent-history" tabindex="-1" data-main-tab="history" class="main-tab-btn ls-main-tab">
+              <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z" />
+              </svg>
+              <span>歷史與收藏</span>
+              <span id="historyCountBadge" class="ls-tab-count">5</span>
+            </button>
+          </div>
+
+          <!-- TAB 1: IMAGE OCR UPLOAD & RECOGNITION -->
+          <div id="tabContent-ocr" role="tabpanel" aria-labelledby="mainTab-ocr" class="main-tab-pane ls-tabpanel">
+            <div class="ls-ocr-grid">
+              <!-- Upload / Drop Zone -->
+              <div id="dropZone" class="ls-dropzone" role="button" tabindex="0" aria-label="選擇、拖曳或貼上公式圖片">
+                <input id="fileInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+
+                <!-- Empty Upload Prompt -->
+                <div id="uploadEmptyState" class="ls-upload-empty">
+                  <div class="ls-upload-icon-box" aria-hidden="true">
+                    <svg class="ls-icon ls-icon-lg" viewBox="0 0 24 24">
+                      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                      <polyline points="17 8 12 3 7 8" />
+                      <line x1="12" y1="3" x2="12" y2="15" />
+                    </svg>
+                  </div>
+                  <span class="btn btn-primary btn-sm btn-xs">選擇公式圖片 / 拖曳 / Ctrl+V 貼上</span>
+                </div>
+
+                <!-- Loaded Image Preview -->
+                <div id="uploadPreviewState" class="ls-upload-preview" hidden>
+                  <div class="ls-ocr-preview-frame">
+                    <img id="ocrPreviewImg" src="" alt="公式預覽" />
+                  </div>
+                  <div class="ls-ocr-preview-meta">
+                    <span id="ocrImageMeta" class="ls-truncate ls-mono ls-ocr-meta-name">formula.png</span>
+                    <div class="ls-row-wrap">
+                      <button id="btnEnhanceContrastImg" type="button" class="btn btn-secondary btn-sm btn-xs">高對比強化</button>
+                      <button id="btnRotateImg" type="button" class="btn btn-secondary btn-sm btn-xs">旋轉 90°</button>
+                      <button id="btnInvertImg" type="button" class="btn btn-secondary btn-sm btn-xs">反相黑白</button>
+                      <button id="btnClearImg" type="button" class="btn btn-sm btn-xs ls-btn-danger">清除圖片</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right Column: Sample Buttons, Options & Primary CTA -->
+              <div class="ls-ocr-right">
+                <div class="ls-column" style="gap: 0.65rem;">
+                  <div class="ls-sample-grid">
+                    <button type="button" data-sample="gaussian" class="sample-img-btn btn btn-secondary btn-sm btn-xs">範例 1：高斯積分</button>
+                    <button type="button" data-sample="maxwell" class="sample-img-btn btn btn-secondary btn-sm btn-xs">範例 2：馬克士威方程</button>
+                    <button type="button" data-sample="matrix" class="sample-img-btn btn btn-secondary btn-sm btn-xs">範例 3：特徵值行列式</button>
+                    <button type="button" data-sample="taylor" class="sample-img-btn btn btn-secondary btn-sm btn-xs">範例 4：泰勒級數展開</button>
+                  </div>
+
+                  <div class="ls-check-list">
+                    <label class="ls-check-inline">
+                      <input id="chkReplaceOnOcr" type="checkbox" checked />
+                      <span>識圖後覆蓋編輯區內容</span>
+                    </label>
+                    <label class="ls-check-inline">
+                      <input id="chkAutoAnalyzeOnLoad" type="checkbox" checked />
+                      <span>載入圖片後自動開始識別</span>
+                    </label>
+                  </div>
+                </div>
+
+                <div class="ls-column" style="gap: 0.35rem;">
+                  <button id="btnAnalyzeImage" type="button" class="btn btn-primary btn-block">
+                    <svg class="ls-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+                    </svg>
+                    <span id="analyzeBtnText">開始 AI 圖片公式識別</span>
+                  </button>
+                  <div id="ocrStatusBanner" class="ls-truncate ls-status-note" role="status" aria-live="polite" hidden></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: SYMBOL PALETTE & TEMPLATES -->
+          <div id="tabContent-symbols" role="tabpanel" aria-labelledby="mainTab-symbols"
+            class="main-tab-pane ls-tabpanel" hidden>
+            <div id="symbolCategoryTabs" class="ls-symbol-tabs" role="tablist" aria-label="數學符號分類"></div>
+            <div id="symbolPaletteGrid" class="ls-symbol-grid"></div>
+          </div>
+
+          <!-- TAB 3: AI FORMULA ASSISTANT -->
+          <div id="tabContent-ai-helper" role="tabpanel" aria-labelledby="mainTab-ai-helper"
+            class="main-tab-pane ls-tabpanel" hidden>
+            <div class="ls-row-wrap">
+              <button type="button" data-ai-prompt="請生成常態分佈（高斯分佈）的機率密度函數與累積分佈函數 LaTeX 公式"
+                class="ai-preset-btn btn btn-secondary btn-sm btn-xs">範例：常態分佈</button>
+              <button type="button" data-ai-prompt="請生成薛丁格方程式（含時與不含時）的 LaTeX 公式"
+                class="ai-preset-btn btn btn-secondary btn-sm btn-xs">範例：薛丁格方程</button>
+              <button type="button" data-ai-prompt="請生成納維-斯托克斯方程式 (Navier-Stokes) 的 LaTeX 公式"
+                class="ai-preset-btn btn btn-secondary btn-sm btn-xs">範例：流體力學方程</button>
+            </div>
+
+            <div class="ls-row-wrap">
+              <label for="aiPromptInput" class="ls-sr-only">公式描述</label>
+              <input id="aiPromptInput" type="text" placeholder="輸入公式名稱或描述（如：拉普拉斯轉換定義式、3x3 旋轉矩陣）"
+                class="input ls-input-flex" />
+              <button id="btnAiGenerateFormula" type="button" class="btn btn-primary btn-sm btn-xs">
+                <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
+                </svg>
+                <span>AI 生成公式</span>
+              </button>
+            </div>
+
+            <div class="ls-row-wrap">
+              <button id="btnAiCheckSyntax" type="button" class="btn btn-secondary btn-sm btn-xs">
+                <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" style="color: var(--success);" aria-hidden="true">
+                  <path d="M18 6 7 17l-5-5" />
+                  <path d="m22 10-7.5 7.5L13 16" />
+                </svg>
+                <span>AI 修復目前 LaTeX 語法</span>
+              </button>
+              <button id="btnAiExplainFormula" type="button" class="btn btn-secondary btn-sm btn-xs">
+                <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" style="color: var(--accent);" aria-hidden="true">
+                  <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z" />
+                  <path d="M6 6h10" />
+                  <path d="M6 10h10" />
+                </svg>
+                <span>AI 解釋目前公式意義</span>
+              </button>
+            </div>
+
+            <div id="aiExplanationBox" class="ls-explain-box" role="status" aria-live="polite" hidden></div>
+          </div>
+
+          <!-- TAB 4: FAVORITES & OCR HISTORY -->
+          <div id="tabContent-history" role="tabpanel" aria-labelledby="mainTab-history"
+            class="main-tab-pane ls-tabpanel" hidden>
+            <div class="ls-row-between" style="justify-content: flex-end;">
+              <button id="btnClearHistory" type="button" class="btn btn-sm btn-xs ls-btn-danger">清空非預設記錄</button>
+            </div>
+            <div id="historyListContainer" class="ls-list-scroll"></div>
+          </div>
+        </div>
+
+        <!-- LaTeX Source Code Editor Card -->
+        <div class="ls-card ls-card-padded">
+          <div class="ls-row-between ls-toolbar-divider">
+            <div class="ls-row-wrap">
+              <label for="envWrapperSelect" class="ls-sr-only">插入環境</label>
+              <select id="envWrapperSelect" class="ls-select-compact" aria-label="插入環境">
+                <option value="">插入環境 (Env)</option>
+                <option value="aligned">aligned (多行對齊)</option>
+                <option value="cases">cases (分段函數)</option>
+                <option value="pmatrix">pmatrix (圓括號矩陣)</option>
+                <option value="bmatrix">bmatrix (方括號矩陣)</option>
+                <option value="vmatrix">vmatrix (行列式)</option>
+                <option value="gathered">gathered (置中多行)</option>
+              </select>
+
+              <label for="fontWrapperSelect" class="ls-sr-only">插入字體</label>
+              <select id="fontWrapperSelect" class="ls-select-compact" aria-label="插入字體">
+                <option value="">插入字體</option>
+                <option value="\mathbf">粗體 \mathbf</option>
+                <option value="\mathrm">正體 \mathrm</option>
+                <option value="\mathcal">花體 \mathcal</option>
+                <option value="\mathbb">空心粗體 \mathbb</option>
+                <option value="\boldsymbol">斜粗體 \boldsymbol</option>
+              </select>
+
+              <label for="colorWrapperSelect" class="ls-sr-only">插入顏色</label>
+              <select id="colorWrapperSelect" class="ls-select-compact" aria-label="插入顏色">
+                <option value="">插入顏色</option>
+                <option value="red">紅色 (red)</option>
+                <option value="blue">藍色 (blue)</option>
+                <option value="teal">青色 (teal)</option>
+                <option value="orange">橘色 (orange)</option>
+                <option value="purple">紫色 (purple)</option>
+              </select>
+            </div>
+
+            <div class="ls-row-wrap">
+              <label class="ls-range-label" for="editorFontSizeRange">
+                <span>字號</span>
+                <input id="editorFontSizeRange" type="range" min="13" max="24" value="15" class="ls-range-sm" />
+              </label>
+              <button id="btnUndoLatex" type="button" class="btn btn-secondary btn-sm btn-xs">復原</button>
+              <button id="btnRedoLatex" type="button" class="btn btn-secondary btn-sm btn-xs">重做</button>
+              <button id="btnAddFavorite" type="button" class="btn btn-secondary btn-sm btn-xs">收藏</button>
+              <button id="btnClearEditor" type="button" class="btn btn-sm btn-xs ls-btn-danger">清空</button>
+            </div>
+          </div>
+
+          <!-- LaTeX Input Area -->
+          <div class="ls-column" style="gap: 0.5rem;">
+            <label for="latexInput" class="ls-sr-only">LaTeX 或 MathML 編輯區</label>
+            <textarea id="latexInput" rows="6" spellcheck="false" placeholder="輸入 LaTeX 或貼上 MathML..."
+              class="ls-textarea" style="font-size: 15px; min-height: 140px;"></textarea>
+
+            <!-- Foolproof Bracket Guard Banner -->
+            <div id="syntaxGuardBanner" class="ls-guard-banner" role="status" aria-live="polite" hidden>
+              <span id="syntaxGuardMessage"></span>
+              <button id="btnAutoFixBrackets" type="button" class="btn btn-sm btn-xs ls-btn-warning">自動補齊閉合</button>
+            </div>
+
+            <div class="ls-row-between">
+              <button id="btnStripDelimiters" type="button" class="btn btn-secondary btn-sm btn-xs">移除外層 $ / \[ \] 符號</button>
+              <button id="btnCopyRawLatexQuick" type="button" class="btn btn-primary btn-sm btn-xs">
+                <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                </svg>
+                <span>複製 LaTeX</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+      </section>
+
+      <!-- RIGHT PANEL: Live Render Preview & Multi-Format Output -->
+      <section id="outputColumn" class="ls-column" aria-label="即時預覽與多格式輸出區">
+
+        <!-- Live Rendered Equation Preview Card -->
+        <div class="ls-card ls-card-padded">
+          <div class="ls-row-between ls-toolbar-divider">
+            <div class="ls-row-wrap">
+              <span class="ls-section-heading">即時預覽</span>
+              <span id="renderStatusBadge" class="ls-status-pill is-success" role="status" aria-live="polite">渲染正常</span>
+            </div>
+
+            <div class="ls-row-wrap">
+              <label class="ls-range-label" for="previewZoomRange">
+                <span>縮放</span>
+                <input id="previewZoomRange" type="range" min="60" max="200" step="10" value="120" class="ls-range-md" />
+                <span id="previewZoomLabel" class="ls-mono ls-zoom-readout">120%</span>
+              </label>
+
+              <button id="btnExportSvg" type="button" class="btn btn-secondary btn-sm btn-xs">下載 .SVG</button>
+              <button id="btnExportPng" type="button" class="btn btn-secondary btn-sm btn-xs">下載 .PNG</button>
+            </div>
+          </div>
+
+          <!-- Formula Render Viewport -->
+          <div id="previewViewport" class="ls-preview-viewport">
+            <div id="katexRenderTarget" class="ls-render-target"></div>
+          </div>
+
+          <!-- Syntax Error Notice -->
+          <div id="katexErrorBox" class="ls-error-box" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <!-- Dual Format Output Hub: LaTeX & MathML Tabs -->
+        <div class="ls-card ls-card-padded">
+          <div class="ls-row-between ls-toolbar-divider">
+            <div class="ls-row-wrap" role="tablist" aria-label="輸出格式模式">
+              <button type="button" id="outTab-dual" role="tab" aria-selected="true" aria-controls="outPane-dual"
+                tabindex="0" data-out-mode="dual" class="out-mode-btn btn btn-primary btn-sm btn-xs">LaTeX + MathML</button>
+              <button type="button" id="outTab-mathml-word" role="tab" aria-selected="false"
+                aria-controls="outPane-mathml-word" tabindex="-1" data-out-mode="mathml-word"
+                class="out-mode-btn btn btn-secondary btn-sm btn-xs">InDesign / Word 專用</button>
+              <button type="button" id="outTab-escaped" role="tab" aria-selected="false"
+                aria-controls="outPane-escaped" tabindex="-1" data-out-mode="escaped"
+                class="out-mode-btn btn btn-secondary btn-sm btn-xs">包裹與跳脫 ($ / JSON)</button>
+              <button type="button" id="outTab-html-embed" role="tab" aria-selected="false"
+                aria-controls="outPane-html-embed" tabindex="-1" data-out-mode="html-embed"
+                class="out-mode-btn btn btn-secondary btn-sm btn-xs">Typst / AsciiMath</button>
+            </div>
+          </div>
+
+          <!-- VIEW 1: DUAL LATEX + MATHML SIDE-BY-SIDE -->
+          <div id="outPane-dual" role="tabpanel" aria-labelledby="outTab-dual" class="out-pane ls-dual-grid">
+            <!-- LaTeX Output Box -->
+            <div class="ls-output-box">
+              <div class="ls-output-head">
+                <label for="latexWrapModeSelect" class="ls-sr-only">LaTeX 外層包裹格式</label>
+                <select id="latexWrapModeSelect" class="ls-select-compact" aria-label="LaTeX 外層包裹格式"
+                  style="flex: 1; min-width: 100px;">
+                  <option value="raw">純 LaTeX</option>
+                  <option value="inline-dollar">$...$ (行內)</option>
+                  <option value="block-dollar">$$...$$ (區塊)</option>
+                  <option value="inline-paren">\(...\) (行內)</option>
+                  <option value="block-bracket">\[...\] (區塊)</option>
+                </select>
+                <div class="ls-row-wrap">
+                  <button id="btnCopyLatexBox" type="button" class="btn btn-primary btn-sm btn-xs">複製 LaTeX</button>
+                  <button id="btnDownloadTex" type="button" class="btn btn-secondary btn-sm btn-xs">下載 .tex</button>
+                </div>
+              </div>
+              <label for="outputLatexText" class="ls-sr-only">LaTeX 輸出內容</label>
+              <textarea id="outputLatexText" readonly rows="8" class="ls-textarea ls-textarea-output"></textarea>
+            </div>
+
+            <!-- MathML Output Box -->
+            <div class="ls-output-box">
+              <div class="ls-output-head">
+                <label for="mathmlFormatSelect" class="ls-sr-only">MathML 輸出格式</label>
+                <select id="mathmlFormatSelect" class="ls-select-compact" aria-label="MathML 輸出格式"
+                  style="flex: 1; min-width: 115px;">
+                  <option value="indesign" selected>InDesign 數學運算式</option>
+                  <option value="indesign-min">InDesign 單行壓縮</option>
+                  <option value="standard">標準 MathML</option>
+                  <option value="mml">mml:math 格式</option>
+                  <option value="minified">單行壓縮 MathML</option>
+                </select>
+                <div class="ls-row-wrap">
+                  <button id="btnCopyMathmlBox" type="button" class="btn btn-sm btn-xs ls-btn-success">一鍵複製 MathML</button>
+                  <button id="btnDownloadMml" type="button" class="btn btn-secondary btn-sm btn-xs">下載 .mml</button>
+                </div>
+              </div>
+              <label for="outputMathmlText" class="ls-sr-only">MathML 輸出內容</label>
+              <textarea id="outputMathmlText" readonly rows="8" class="ls-textarea ls-textarea-output"></textarea>
+            </div>
+          </div>
+
+          <!-- VIEW 2: INDESIGN & WORD DEDICATED CHANNELS -->
+          <div id="outPane-mathml-word" role="tabpanel" aria-labelledby="outTab-mathml-word"
+            class="out-pane ls-word-grid" hidden>
+            <button type="button" data-word-channel="indesign" class="word-channel-btn btn btn-primary ls-word-btn">
+              <span>複製 InDesign MathML (物件 &gt; 插入 MathML)</span>
+            </button>
+            <button type="button" data-word-channel="standard" class="word-channel-btn btn btn-secondary ls-word-btn">
+              <span style="color: var(--accent);">複製標準 MathML (直接貼入 Word)</span>
+            </button>
+            <button type="button" data-word-channel="mml" class="word-channel-btn btn btn-secondary ls-word-btn">
+              <span style="color: var(--accent);">複製 mml: 格式 (舊版 Word / WPS)</span>
+            </button>
+            <button type="button" data-word-channel="doc-export" class="word-channel-btn btn btn-secondary ls-word-btn">
+              <span style="color: var(--success);">下載 .doc 公式檔</span>
+            </button>
+          </div>
+
+          <!-- VIEW 3: ESCAPED & WRAPPED VARIATIONS -->
+          <div id="outPane-escaped" role="tabpanel" aria-labelledby="outTab-escaped" class="out-pane" hidden>
+            <div id="escapedListContainer" class="ls-column" style="gap: 0.5rem;"></div>
+          </div>
+
+          <!-- VIEW 4: TYPST / ASCIIMATH / HTML -->
+          <div id="outPane-html-embed" role="tabpanel" aria-labelledby="outTab-html-embed" class="out-pane" hidden>
+            <div id="extraFormatsContainer" class="ls-column" style="gap: 0.5rem;"></div>
+          </div>
+        </div>
+
+      </section>
+    </div>
+  </div>
+
+  <!-- Native <dialog>: API Key & Model Configuration -->
+  <dialog id="apiModal" class="ls-dialog" aria-labelledby="apiModalTitle" closedby="any">
+    <div class="ls-dialog-head">
+      <h2 id="apiModalTitle">視覺模型與 API Key 設定</h2>
+      <button id="btnCloseApiModal" type="button" class="modal-close-btn" aria-label="關閉設定視窗">
+        <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="ls-dialog-body">
+      <div class="ls-dialog-field">
+        <label for="modalProviderSelect">AI 供應商 (Provider)</label>
+        <select id="modalProviderSelect">
+          <option value="gemini">Google Gemini API</option>
+          <option value="openai">OpenAI Official API</option>
+          <option value="anthropic">Anthropic Claude API</option>
+          <option value="custom">OpenAI 相容端點 (OpenRouter / Groq / Ollama)</option>
+        </select>
+      </div>
+
+      <div id="customEndpointGroup" class="ls-dialog-field">
+        <label for="modalEndpointInput">API Endpoint 網址</label>
+        <input id="modalEndpointInput" type="text" placeholder="https://generativelanguage.googleapis.com/v1beta"
+          class="input ls-mono" />
+      </div>
+
+      <div class="ls-dialog-field">
+        <label for="modalModelInput">模型名稱 (Model ID)</label>
+        <input id="modalModelInput" type="text" value="gemini-3.8-flash" class="input ls-mono" />
+        <div id="modalModelQuickChips" class="ls-row-wrap" style="padding-top: 2px;">
+          <button type="button" data-quick-model="gemini-3.8-flash"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-3.8-flash</button>
+          <button type="button" data-quick-model="gemini-4-argon"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-4-argon</button>
+          <button type="button" data-quick-model="gemini-2.5-flash"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-2.5-flash</button>
+          <button type="button" data-quick-model="gemini-2.5-pro"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-2.5-pro</button>
+        </div>
+      </div>
+
+      <div class="ls-dialog-field">
+        <div class="ls-row-between">
+          <label for="modalApiKeyInput">API Key</label>
+          <button id="btnClearSavedKey" type="button" class="btn btn-sm btn-xs ls-btn-danger">清除金鑰</button>
+        </div>
+        <div class="ls-input-key-wrap" style="width: 100%;">
+          <input id="modalApiKeyInput" type="password" placeholder="AIzaSy... 或 sk-..." class="ls-input-password"
+            autocomplete="off" />
+          <button id="btnToggleModalKeyMask" type="button" class="ls-eye-btn" aria-label="顯示或隱藏金鑰"
+            aria-pressed="false" title="顯示/隱藏金鑰">
+            <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="ls-dialog-field">
+        <div class="ls-row-between">
+          <label for="modalSystemPrompt">System Prompt</label>
+          <button id="btnResetPrompt" type="button" class="btn btn-secondary btn-sm btn-xs">恢復預設</button>
+        </div>
+        <textarea id="modalSystemPrompt" rows="3" class="ls-textarea" style="font-size: 0.8rem;"></textarea>
+      </div>
+
+      <div id="apiTestResultBox" class="ls-test-result" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <div class="ls-dialog-foot">
+      <button id="btnTestApiConnection" type="button" class="btn btn-secondary btn-sm btn-xs">測試連線</button>
+      <div class="ls-row-wrap">
+        <button id="btnCancelApiModal" type="button" class="btn btn-secondary btn-sm btn-xs">取消</button>
+        <button id="btnConfirmApiModal" type="button" class="btn btn-primary btn-sm btn-xs">儲存設定</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native <dialog>: Keyboard Shortcuts Cheat-Sheet -->
+  <dialog id="shortcutsModal" class="ls-dialog ls-dialog-sm" aria-labelledby="shortcutsModalTitle" closedby="any">
+    <div class="ls-dialog-head">
+      <h2 id="shortcutsModalTitle">鍵盤快捷鍵</h2>
+      <button id="btnCloseShortcutsModal" type="button" class="modal-close-btn" aria-label="關閉快捷鍵視窗">
+        <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      </button>
+    </div>
+
+    <div class="ls-dialog-body">
+      <div class="ls-shortcut-row">
+        <span>開始識圖 / 複製 LaTeX</span>
+        <kbd>Ctrl + Enter</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>複製 LaTeX</span>
+        <kbd>Ctrl + Shift + C</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>複製 InDesign MathML</span>
+        <kbd>Ctrl + Shift + M</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>復原 / 重做</span>
+        <kbd>Ctrl + Z / Ctrl + Y</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>切換分頁</span>
+        <kbd>Alt + 1 ~ 4</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>切換並排 / 上下布局</span>
+        <kbd>Alt + L</kbd>
+      </div>
+      <div class="ls-shortcut-row">
+        <span>下載 .SVG / .PNG</span>
+        <kbd>Alt + S / Alt + P</kbd>
+      </div>
+    </div>
+
+    <div class="ls-dialog-foot ls-dialog-foot-end">
+      <button id="btnConfirmShortcutsModal" type="button" class="btn btn-primary btn-sm btn-xs">關閉</button>
+    </div>
+  </dialog>
+
+  <!-- Application Logic -->
+  <script>
+    const DEFAULT_SYSTEM_PROMPT = `You are an expert mathematical OCR engine like Mathpix and LaTeXLive. Analyze the uploaded image and extract the mathematical formula into clean, standard LaTeX code.
+Rules:
+1. Output ONLY the raw LaTeX formula string without surrounding markdown code fences (\`\`\`latex) or $ delimiters.
+2. For multi-line equations, use \\begin{aligned} ... \\end{aligned}.
+3. For piecewise functions, use \\begin{cases} ... \\end{cases}.
+4. For matrices, use \\begin{pmatrix}, \\begin{bmatrix}, or \\begin{vmatrix} as shown in the image.
+5. Preserve exact subscripts, superscripts, bold vectors (\\mathbf or \\vec), hats, and integrals.`;
+
+    const PROVIDER_PRESETS = {
+      gemini: {
+        name: 'Google Gemini',
+        endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+        models: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+      },
+      openai: {
+        name: 'OpenAI',
+        endpoint: 'https://api.openai.com/v1/chat/completions',
+        models: ['gpt-4o', 'gpt-4o-mini', 'o1']
+      },
+      anthropic: {
+        name: 'Anthropic Claude',
+        endpoint: 'https://api.anthropic.com/v1/messages',
+        models: ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest']
+      },
+      custom: {
+        name: 'OpenAI 相容端點',
+        endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+        models: ['google/gemini-3.8-flash', 'google/gemini-4-argon', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'qwen/qwen2.5-vl-72b-instruct']
+      }
+    };
+
+    const SAMPLE_FORMULAS = {
+      gaussian: {
+        title: '高斯積分與歐拉恆等式',
+        latex: `\\int_{-\\infty}^{\\infty} e^{-\\alpha x^2} \\, dx = \\sqrt{\\frac{\\pi}{\\alpha}}, \\quad e^{i\\pi} + 1 = 0`,
+        lines: [
+          '∫_{-∞}^{∞} e^{-αx²} dx = √(π / α)',
+          'e^{iπ} + 1 = 0'
+        ]
+      },
+      maxwell: {
+        title: '馬克士威電磁場方程組',
+        latex: `\\begin{aligned}\n\\nabla \\cdot \\mathbf{E} &= \\frac{\\rho}{\\varepsilon_0} \\\\\n\\nabla \\cdot \\mathbf{B} &= 0 \\\\\n\\nabla \\times \\mathbf{E} &= -\\frac{\\partial \\mathbf{B}}{\\partial t} \\\\\n\\nabla \\times \\mathbf{B} &= \\mu_0 \\left( \\mathbf{J} + \\varepsilon_0 \\frac{\\partial \\mathbf{E}}{\\partial t} \\right)\n\\end{aligned}`,
+        lines: [
+          '∇ · E = ρ / ε₀',
+          '∇ · B = 0',
+          '∇ × E = - ∂B / ∂t',
+          '∇ × B = μ₀ ( J + ε₀ ∂E/∂t )'
+        ]
+      },
+      matrix: {
+        title: '矩陣特徵多項式與行列式',
+        latex: `\\det(A - \\lambda I) = \\begin{vmatrix} a_{11}-\\lambda & a_{12} & a_{13} \\\\ a_{21} & a_{22}-\\lambda & a_{23} \\\\ a_{31} & a_{32} & a_{33}-\\lambda \\end{vmatrix} = 0`,
+        lines: [
+          'det(A - λI) = | a₁₁-λ   a₁₂     a₁₃   | = 0',
+          '              | a₂₁     a₂₂-λ   a₂₃   |',
+          '              | a₃₁     a₃₂     a₃₃-λ |'
+        ]
+      },
+      taylor: {
+        title: '傅立葉變換與泰勒級數展開',
+        latex: `f(x) = \\sum_{n=0}^{\\infty} \\frac{f^{(n)}(a)}{n!} (x-a)^n, \\quad \\hat{f}(\\xi) = \\int_{-\\infty}^{\\infty} f(x)\\, e^{-2\\pi i x \\xi}\\,dx`,
+        lines: [
+          'f(x) = ∑_{n=0}^{∞} [ f^{(n)}(a) / n! ] (x - a)ⁿ',
+          'f̂(ξ) = ∫_{-∞}^{∞} f(x) e^{-2πi x ξ} dx'
+        ]
+      }
+    };
+
+    const SYMBOL_CATEGORIES = [
+      {
+        id: 'common',
+        name: '常用符號',
+        items: [
+          { label: '±', tex: '\\pm ' }, { label: '∓', tex: '\\mp ' }, { label: '×', tex: '\\times ' }, { label: '÷', tex: '\\div ' },
+          { label: '·', tex: '\\cdot ' }, { label: '≠', tex: '\\neq ' }, { label: '≈', tex: '\\approx ' }, { label: '≡', tex: '\\equiv ' },
+          { label: '≤', tex: '\\leq ' }, { label: '≥', tex: '\\geq ' }, { label: '≪', tex: '\\ll ' }, { label: '≫', tex: '\\gg ' },
+          { label: '∝', tex: '\\propto ' }, { label: '∞', tex: '\\infty ' }, { label: '∂', tex: '\\partial ' }, { label: '∇', tex: '\\nabla ' },
+          { label: '∈', tex: '\\in ' }, { label: '∉', tex: '\\notin ' }, { label: '⊂', tex: '\\subset ' }, { label: '⊆', tex: '\\subseteq ' },
+          { label: '∪', tex: '\\cup ' }, { label: '∩', tex: '\\cap ' }, { label: '∀', tex: '\\forall ' }, { label: '∃', tex: '\\exists ' },
+          { label: '⇒', tex: '\\Rightarrow ' }, { label: '⇔', tex: '\\Leftrightarrow ' }, { label: '→', tex: '\\to ' }, { label: '↦', tex: '\\mapsto ' },
+          { label: '⊥', tex: '\\perp ' }, { label: '∥', tex: '\\parallel ' }, { label: 'ℏ', tex: '\\hbar ' }, { label: '∅', tex: '\\emptyset ' }
+        ]
+      },
+      {
+        id: 'greek',
+        name: '希臘字母',
+        items: [
+          { label: 'α', tex: '\\alpha ' }, { label: 'β', tex: '\\beta ' }, { label: 'γ', tex: '\\gamma ' }, { label: 'δ', tex: '\\delta ' },
+          { label: 'ϵ', tex: '\\epsilon ' }, { label: 'ε', tex: '\\varepsilon ' }, { label: 'ζ', tex: '\\zeta ' }, { label: 'η', tex: '\\eta ' },
+          { label: 'θ', tex: '\\theta ' }, { label: 'λ', tex: '\\lambda ' }, { label: 'μ', tex: '\\mu ' }, { label: 'ν', tex: '\\nu ' },
+          { label: 'ξ', tex: '\\xi ' }, { label: 'π', tex: '\\pi ' }, { label: 'ρ', tex: '\\rho ' }, { label: 'σ', tex: '\\sigma ' },
+          { label: 'τ', tex: '\\tau ' }, { label: 'ϕ', tex: '\\phi ' }, { label: 'φ', tex: '\\varphi ' }, { label: 'χ', tex: '\\chi ' },
+          { label: 'ψ', tex: '\\psi ' }, { label: 'ω', tex: '\\omega ' }, { label: 'Γ', tex: '\\Gamma ' }, { label: 'Δ', tex: '\\Delta ' },
+          { label: 'Θ', tex: '\\Theta ' }, { label: 'Λ', tex: '\\Lambda ' }, { label: 'Ξ', tex: '\\Xi ' }, { label: 'Π', tex: '\\Pi ' },
+          { label: 'Σ', tex: '\\Sigma ' }, { label: 'Φ', tex: '\\Phi ' }, { label: 'Ψ', tex: '\\Psi ' }, { label: 'Ω', tex: '\\Omega ' }
+        ]
+      },
+      {
+        id: 'frac_calc',
+        name: '分數與微分',
+        items: [
+          { label: 'a/b', tex: '\\frac{a}{b}' }, { label: 'dfrac', tex: '\\dfrac{a}{b}' }, { label: 'cfrac', tex: '\\cfrac{a}{b + \\cfrac{c}{d}}' },
+          { label: 'dy/dx', tex: '\\frac{dy}{dx}' }, { label: 'd²y/dx²', tex: '\\frac{d^2 y}{dx^2}' }, { label: '∂f/∂x', tex: '\\frac{\\partial f}{\\partial x}' },
+          { label: '∂²f/∂x∂y', tex: '\\frac{\\partial^2 f}{\\partial x \\partial y}' }, { label: 'C(n,k)', tex: '\\binom{n}{k}' }, { label: "f'(x)", tex: "f'(x)" },
+          { label: 'ẋ', tex: '\\dot{x}' }, { label: 'ẍ', tex: '\\ddot{x}' }, { label: 'x̂', tex: '\\hat{x}' }, { label: 'x̄', tex: '\\bar{x}' },
+          { label: 'x̃', tex: '\\tilde{x}' }, { label: 'v⃗', tex: '\\vec{v}' }, { label: 'AB⃗', tex: '\\overrightarrow{AB}' }
+        ]
+      },
+      {
+        id: 'root_script',
+        name: '根式與角標',
+        items: [
+          { label: '√x', tex: '\\sqrt{x}' }, { label: '∛x', tex: '\\sqrt[3]{x}' }, { label: 'ⁿ√x', tex: '\\sqrt[n]{x}' },
+          { label: 'x²', tex: 'x^{2}' }, { label: 'xⁿ', tex: 'x^{n}' }, { label: 'xᵢ', tex: 'x_{i}' },
+          { label: 'xᵢʲ', tex: 'x_{i}^{j}' }, { label: 'eˣ', tex: 'e^{x}' }, { label: 'a_{ij}', tex: 'a_{ij}' },
+          { label: 'underbrace', tex: '\\underbrace{a+b+c}_{n}' }, { label: 'overbrace', tex: '\\overbrace{x+y}^{k}' }, { label: 'stackrel', tex: '\\stackrel{\\text{def}}{=}' }
+        ]
+      },
+      {
+        id: 'limit_trig',
+        name: '極限對數與三角',
+        items: [
+          { label: 'lim', tex: '\\lim_{x \\to 0} ' }, { label: 'lim ∞', tex: '\\lim_{n \\to \\infty} ' }, { label: 'limsup', tex: '\\limsup_{n \\to \\infty} ' },
+          { label: 'ln', tex: '\\ln(x)' }, { label: 'log₁₀', tex: '\\log_{10}(x)' }, { label: 'log_b', tex: '\\log_{b}(a)' },
+          { label: 'sin', tex: '\\sin(\\theta)' }, { label: 'cos', tex: '\\cos(\\theta)' }, { label: 'tan', tex: '\\tan(\\theta)' },
+          { label: 'arcsin', tex: '\\arcsin(x)' }, { label: 'sinh', tex: '\\sinh(x)' }, { label: 'cosh', tex: '\\cosh(x)' }
+        ]
+      },
+      {
+        id: 'integral_sum',
+        name: '積分與大型運算',
+        items: [
+          { label: '∫', tex: '\\int f(x)\\,dx' }, { label: '∫_a^b', tex: '\\int_{a}^{b} f(x)\\,dx' }, { label: '∬', tex: '\\iint_{D} f(x,y)\\,dx\\,dy' },
+          { label: '∭', tex: '\\iiint_{\\Omega} f\\,dV' }, { label: '∮', tex: '\\oint_{C} \\mathbf{F}\\cdot d\\mathbf{r}' }, { label: '∑', tex: '\\sum_{i=1}^{n} a_i' },
+          { label: '∏', tex: '\\prod_{k=1}^{n} x_k' }, { label: '⋃', tex: '\\bigcup_{i=1}^{n} A_i' }, { label: '⋂', tex: '\\bigcap_{i=1}^{n} A_i' },
+          { label: '⨁', tex: '\\bigoplus_{i=1}^{n} V_i' }
+        ]
+      },
+      {
+        id: 'matrix_env',
+        name: '矩陣與多行環境',
+        items: [
+          { label: '(a b; c d)', tex: '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}' },
+          { label: '[a b; c d]', tex: '\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix}' },
+          { label: '|a b; c d|', tex: '\\begin{vmatrix} a & b \\\\ c & d \\end{vmatrix}' },
+          { label: '3×3 矩陣', tex: '\\begin{bmatrix} a_{11} & a_{12} & a_{13} \\\\ a_{21} & a_{22} & a_{23} \\\\ a_{31} & a_{32} & a_{33} \\end{bmatrix}' },
+          { label: '分段 cases', tex: 'f(x) = \\begin{cases} x^2, & x \\geq 0 \\\\ -x, & x < 0 \\end{cases}' },
+          { label: '多行 aligned', tex: '\\begin{aligned} y &= (x+1)^2 \\\\ &= x^2 + 2x + 1 \\end{aligned}' },
+          { label: '聯立方程組', tex: '\\left\\{\\begin{aligned} 2x + y &= 5 \\\\ x - y &= 1 \\end{aligned}\\right.' },
+          { label: '化學反應式', tex: '\\ce{2H2 + O2 -> 2H2O}' }
+        ]
+      }
+    ];
+
+    const state = {
+      provider: 'gemini',
+      model: 'gemini-3.8-flash',
+      apiKey: '',
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+      systemPrompt: DEFAULT_SYSTEM_PROMPT,
+      currentImageBase64: null,
+      currentImageMime: 'image/png',
+      currentSampleKey: null,
+      imageRotation: 0,
+      imageInverted: false,
+      sideBySideLayout: true,
+      activeSymbolCat: 'common',
+      history: [
+        { id: 'h1', title: '高斯積分與歐拉公式', latex: SAMPLE_FORMULAS.gaussian.latex, time: '預設' },
+        { id: 'h2', title: '馬克士威電磁方程組', latex: SAMPLE_FORMULAS.maxwell.latex, time: '預設' },
+        { id: 'h3', title: '3×3 特徵值行列式', latex: SAMPLE_FORMULAS.matrix.latex, time: '預設' },
+        { id: 'h4', title: '泰勒展開與傅立葉變換', latex: SAMPLE_FORMULAS.taylor.latex, time: '預設' },
+        { id: 'h5', title: '常態分佈機率密度函數', latex: 'f(x) = \\frac{1}{\\sigma\\sqrt{2\\pi}} \\exp\\left( -\\frac{1}{2}\\left(\\frac{x-\\mu}{\\sigma}\\right)^2 \\right)', time: '預設' }
+      ]
+    };
+
+    const CHECK_ICON_SVG = '<svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
+
+    function showToast(message, type = 'info') {
+      if (window.toolbox && typeof window.toolbox.notify === 'function') {
+        window.toolbox.notify(message, type, 2600);
+        return;
+      }
+      let region = document.getElementById('toast-region');
+      if (!region) {
+        region = document.createElement('div');
+        region.id = 'toast-region';
+        region.setAttribute('role', 'status');
+        region.setAttribute('aria-live', 'polite');
+        document.body.appendChild(region);
+      }
+      const toast = document.createElement('div');
+      toast.className = 'toast' + (type === 'info' ? '' : ' toast-' + type);
+      toast.textContent = message;
+      region.appendChild(toast);
+      setTimeout(() => toast.remove(), 2600);
+    }
+
+    function copyTextToClipboard(text, label = '內容', triggerButton = null) {
+      if (!text) {
+        showToast('沒有可複製的內容', 'warning');
+        return;
+      }
+      const onSuccess = () => {
+        showToast(`已複製 ${label}`, 'success');
+        if (triggerButton && triggerButton instanceof HTMLElement) {
+          if (triggerButton._copyTimer) clearTimeout(triggerButton._copyTimer);
+          else triggerButton._origHtml = triggerButton.innerHTML;
+          triggerButton.classList.add('ls-btn-copied');
+          triggerButton.innerHTML = `${CHECK_ICON_SVG}<span>已複製</span>`;
+          triggerButton._copyTimer = setTimeout(() => {
+            triggerButton.classList.remove('ls-btn-copied');
+            if (triggerButton._origHtml) triggerButton.innerHTML = triggerButton._origHtml;
+            triggerButton._copyTimer = null;
+            triggerButton._origHtml = null;
+          }, 1200);
+        }
+      };
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(onSuccess).catch(() => fallbackCopy(text, onSuccess));
+      } else {
+        fallbackCopy(text, onSuccess);
+      }
+    }
+
+    function fallbackCopy(text, callback) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        callback();
+      } catch (e) {
+        showToast('複製失敗，請手動複製', 'error');
+      }
+      ta.remove();
+    }
+
+    // =========================================================================
+    // MATHML CONVERSION & ADOBE INDESIGN [數學運算式] NORMALIZER
+    // =========================================================================
+    const LATEX_GREEK_MAP = {
+      'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ϵ', 'varepsilon': 'ε',
+      'zeta': 'ζ', 'eta': 'η', 'theta': 'θ', 'vartheta': 'ϑ', 'iota': 'ι', 'kappa': 'κ',
+      'lambda': 'λ', 'mu': 'μ', 'nu': 'ν', 'xi': 'ξ', 'pi': 'π', 'varpi': 'ϖ', 'rho': 'ρ',
+      'varrho': 'ϱ', 'sigma': 'σ', 'varsigma': 'ς', 'tau': 'τ', 'upsilon': 'υ', 'phi': 'ϕ',
+      'varphi': 'φ', 'chi': 'χ', 'psi': 'ψ', 'omega': 'ω',
+      'Gamma': 'Γ', 'Delta': 'Δ', 'Theta': 'Θ', 'Lambda': 'Λ', 'Xi': 'Ξ', 'Pi': 'Π',
+      'Sigma': 'Σ', 'Upsilon': 'Υ', 'Phi': 'Φ', 'Psi': 'Ψ', 'Omega': 'Ω'
+    };
+
+    const LATEX_SYMBOLS_MAP = {
+      'pm': '±', 'mp': '∓', 'times': '×', 'div': '÷', 'cdot': '·', 'ast': '∗', 'star': '⋆',
+      'neq': '≠', 'ne': '≠', 'le': '≤', 'leq': '≤', 'ge': '≥', 'geq': '≥', 'approx': '≈',
+      'equiv': '≡', 'sim': '∼', 'simeq': '≃', 'cong': '≅', 'propto': '∝', 'parallel': '∥',
+      'perp': '⊥', 'in': '∈', 'notin': '∉', 'ni': '∋', 'subset': '⊂', 'subseteq': '⊆',
+      'supset': '⊃', 'supseteq': '⊇', 'cup': '∪', 'cap': '∩', 'setminus': '∖', 'emptyset': '∅',
+      'varnothing': '∅', 'infty': '∞', 'partial': '∂', 'nabla': '∇', 'forall': '∀', 'exists': '∃',
+      'nexists': '∄', 'to': '→', 'rightarrow': '→', 'leftarrow': '←', 'leftrightarrow': '↔',
+      'Rightarrow': '⇒', 'Leftarrow': '⇐', 'Leftrightarrow': '⇔', 'mapsto': '↦', 'dots': '…',
+      'ldots': '…', 'cdots': '⋯', 'vdots': '⋮', 'ddots': '⋱',
+      ',': ' ', ';': ' ', ':': ' ', 'quad': '  ', 'qquad': '    ', '!': ''
+    };
+
+    const LATEX_OPERATORS = { 'int': '∫', 'iint': '∬', 'iiint': '∭', 'oint': '∮', 'sum': '∑', 'prod': '∏', 'coprod': '∐' };
+
+    const UNICODE_TO_LATEX = {
+      'α': '\\alpha', 'β': '\\beta', 'γ': '\\gamma', 'δ': '\\delta', 'ϵ': '\\epsilon', 'ε': '\\varepsilon',
+      'ζ': '\\zeta', 'η': '\\eta', 'θ': '\\theta', 'λ': '\\lambda', 'μ': '\\mu', 'π': '\\pi', 'ρ': '\\rho',
+      'σ': '\\sigma', 'τ': '\\tau', 'φ': '\\phi', 'ψ': '\\psi', 'ω': '\\omega',
+      'Γ': '\\Gamma', 'Δ': '\\Delta', 'Θ': '\\Theta', 'Λ': '\\Lambda', 'Π': '\\Pi', 'Σ': '\\Sigma', 'Ω': '\\Omega',
+      '±': '\\pm ', '∓': '\\mp ', '×': '\\times ', '÷': '\\div ', '·': '\\cdot ', '≠': '\\neq ',
+      '≤': '\\le ', '≥': '\\ge ', '≈': '\\approx ', '≡': '\\equiv ', '∈': '\\in ', '∉': '\\notin ',
+      '⊂': '\\subset ', '⊆': '\\subseteq ', '∪': '\\cup ', '∩': '\\cap ', '∞': '\\infty ',
+      '∂': '\\partial ', '∇': '\\nabla ', '→': '\\to ', '⇒': '\\Rightarrow ', '…': '\\dots ', '⋯': '\\cdots ',
+      '∫': '\\int ', '∬': '\\iint ', '∭': '\\iiint ', '∑': '\\sum ', '∏': '\\prod '
+    };
+
+    // InDesign [數學運算式] 僅接受純 Presentation MathML 標籤與白名單屬性
+    const INDESIGN_ALLOWED_TAGS = new Set([
+      'math', 'mrow', 'mi', 'mn', 'mo', 'mtext', 'mspace', 'ms',
+      'mfrac', 'msqrt', 'mroot', 'msub', 'msup', 'msubsup',
+      'munder', 'mover', 'munderover', 'mmultiscripts', 'mprescripts', 'none',
+      'mtable', 'mtr', 'mtd', 'mfenced', 'menclose', 'mpadded', 'mstyle', 'mphantom'
+    ]);
+
+    const INDESIGN_ALLOWED_ATTRS = new Set([
+      'xmlns', 'display', 'mathvariant', 'mathcolor', 'mathbackground', 'mathsize',
+      'stretchy', 'fence', 'separator', 'symmetric', 'maxsize', 'minsize', 'largeop', 'movablelimits',
+      'accent', 'accentunder', 'lspace', 'rspace', 'voffset', 'form', 'linethickness', 'bevelled',
+      'numalign', 'denomalign', 'columnalign', 'rowalign', 'columnspacing', 'rowspacing',
+      'columnlines', 'rowlines', 'frame', 'columnspan', 'rowspan', 'width', 'height', 'depth',
+      'notation', 'scriptlevel', 'displaystyle', 'open', 'close', 'separators'
+    ]);
+
+    const INDESIGN_POSITIONAL_PARENTS = new Set([
+      'msup', 'msub', 'msubsup', 'mfrac', 'mroot', 'munder', 'mover', 'munderover'
+    ]);
+
+    function isMathMLString(str) {
+      if (!str) return false;
+      const t = str.trim();
+      return (
+        t.startsWith('<math') ||
+        t.startsWith('<?xml') ||
+        t.startsWith('<mml:math') ||
+        (t.startsWith('<') && (t.includes('</math>') || t.includes('</mml:math>')))
+      );
+    }
+
+    function cleanInDesignText(txt) {
+      return (txt || '')
+        // 移除導致 InDesign Invalid XML 或缺字方框的不可見控制字元
+        .replace(/[\u200B-\u200D\u2060-\u2064\uFEFF]/g, '')
+        // NBSP / Medium Math Space 轉為標準空白
+        .replace(/[\u00A0\u205F]/g, ' ')
+        // 替換 Adobe InDesign 已知不支援的數學字形
+        .replace(/\u222F/g, '∮')
+        .replace(/\u2146/g, 'd')
+        .replace(/\u2147/g, 'e')
+        .replace(/\u2148/g, 'i')
+        .replace(/\u2149/g, 'j');
+    }
+
+    function escapeXmlText(str) {
+      return (str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function escapeXmlAttr(str) {
+      return escapeXmlText(str).replace(/"/g, '&quot;');
+    }
+
+    function convertToInDesignMathML(rawMathml, minify = false) {
+      if (!rawMathml || !rawMathml.trim()) return '';
+
+      let cleanedInput = rawMathml
+        .replace(/<\?xml[\s\S]*?\?>/gi, '')
+        .replace(/<!DOCTYPE[\s\S]*?>/gi, '')
+        .trim();
+
+      cleanedInput = cleanedInput
+        .replace(/&nbsp;/g, ' ')
+        .replace(/&InvisibleTimes;/g, '')
+        .replace(/&ApplyFunction;/g, '')
+        .replace(/&InvisibleComma;/g, '')
+        .replace(/&PlusMinus;/g, '±');
+
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(cleanedInput, 'application/xml');
+        if (doc.querySelector('parsererror') || !doc.documentElement) {
+          return rawMathml;
+        }
+
+        const MATHML_NS = 'http://www.w3.org/1998/Math/MathML';
+        const outDoc = document.implementation.createDocument(MATHML_NS, 'math', null);
+        const outMath = outDoc.documentElement;
+        outMath.setAttribute('xmlns', MATHML_NS);
+        outMath.setAttribute('display', doc.documentElement.getAttribute('display') === 'inline' ? 'inline' : 'block');
+
+        function convertNode(srcNode, parentTag = '') {
+          if (!srcNode) return [];
+          if (srcNode.nodeType === 3) {
+            const cleaned = cleanInDesignText(srcNode.nodeValue);
+            return cleaned ? [outDoc.createTextNode(cleaned)] : [];
+          }
+          if (srcNode.nodeType !== 1) return [];
+
+          const tag = (srcNode.localName || srcNode.tagName || '').toLowerCase().replace(/^mml:/, '');
+
+          // 移除 <annotation> 與 <annotation-xml>（InDesign 會因非 m 開頭標籤或 TeX 註解失敗）
+          if (tag === 'annotation' || tag === 'annotation-xml') {
+            return [];
+          }
+
+          // 展開 <semantics>，只保留 Presentation MathML 主體
+          if (tag === 'semantics') {
+            for (const child of Array.from(srcNode.childNodes)) {
+              if (child.nodeType === 1) {
+                const childTag = (child.localName || child.tagName || '').toLowerCase().replace(/^mml:/, '');
+                if (childTag !== 'annotation' && childTag !== 'annotation-xml') {
+                  return convertNode(child, parentTag);
+                }
+              }
+            }
+            return [];
+          }
+
+          if (!INDESIGN_ALLOWED_TAGS.has(tag)) {
+            const flat = [];
+            for (const child of Array.from(srcNode.childNodes)) {
+              flat.push(...convertNode(child, parentTag));
+            }
+            return flat;
+          }
+
+          const destEl = outDoc.createElementNS(MATHML_NS, tag);
+
+          for (const attr of Array.from(srcNode.attributes || [])) {
+            const attrName = attr.name.toLowerCase();
+            if (attrName.startsWith('xmlns') || !INDESIGN_ALLOWED_ATTRS.has(attrName)) continue;
+            if (attrName === 'mathvariant' && attr.value === 'normal' && (tag === 'mo' || tag === 'mn')) continue;
+            destEl.setAttribute(attr.name, cleanInDesignText(attr.value));
+          }
+
+          const isLeafToken = (tag === 'mi' || tag === 'mn' || tag === 'mo' || tag === 'mtext' || tag === 'ms');
+          if (isLeafToken) {
+            const textVal = cleanInDesignText(srcNode.textContent);
+            if (!textVal && tag !== 'mtext') {
+              if (INDESIGN_POSITIONAL_PARENTS.has(parentTag)) {
+                return [outDoc.createElementNS(MATHML_NS, 'mrow')];
+              }
+              return [];
+            }
+            if (textVal) destEl.appendChild(outDoc.createTextNode(textVal));
+            return [destEl];
+          }
+
+          if (tag === 'mspace') {
+            return [destEl];
+          }
+
+          const childrenOut = [];
+          for (const child of Array.from(srcNode.childNodes)) {
+            if (child.nodeType === 3 && !child.nodeValue.trim()) continue;
+            childrenOut.push(...convertNode(child, tag));
+          }
+
+          // 單一引數標籤超過 1 個子節點時補上 <mrow> 包裹
+          if (['msqrt', 'mtd', 'mstyle', 'mpadded', 'menclose'].includes(tag) && childrenOut.length > 1) {
+            const wrapper = outDoc.createElementNS(MATHML_NS, 'mrow');
+            childrenOut.forEach(c => wrapper.appendChild(c));
+            destEl.appendChild(wrapper);
+          } else {
+            childrenOut.forEach(c => destEl.appendChild(c));
+          }
+
+          return [destEl];
+        }
+
+        const rootChildren = [];
+        for (const child of Array.from(doc.documentElement.childNodes)) {
+          if (child.nodeType === 3 && !child.nodeValue.trim()) continue;
+          rootChildren.push(...convertNode(child, 'math'));
+        }
+
+        if (rootChildren.length === 1 && rootChildren[0].localName === 'mrow') {
+          outMath.appendChild(rootChildren[0]);
+        } else {
+          const rootMrow = outDoc.createElementNS(MATHML_NS, 'mrow');
+          rootChildren.forEach(c => rootMrow.appendChild(c));
+          outMath.appendChild(rootMrow);
+        }
+
+        function serializeNode(node, depth = 0) {
+          if (node.nodeType === 3) {
+            return escapeXmlText(node.nodeValue);
+          }
+          if (node.nodeType !== 1) return '';
+
+          const tag = node.localName || node.tagName;
+          const attrs = Array.from(node.attributes)
+            .map(a => ` ${a.name}="${escapeXmlAttr(a.value)}"`)
+            .join('');
+
+          const kids = Array.from(node.childNodes);
+          const indent = minify ? '' : '  '.repeat(depth);
+          const nl = minify ? '' : '\n';
+
+          if (kids.length === 0) {
+            return `${indent}<${tag}${attrs} />`;
+          }
+
+          const hasOnlyText = kids.every(k => k.nodeType === 3);
+          if (hasOnlyText) {
+            const inner = kids.map(k => escapeXmlText(k.nodeValue)).join('');
+            return `${indent}<${tag}${attrs}>${inner}</${tag}>`;
+          }
+
+          const innerLines = kids.map(k => serializeNode(k, depth + 1)).join(nl);
+          return `${indent}<${tag}${attrs}>${nl}${innerLines}${nl}${indent}</${tag}>`;
+        }
+
+        return serializeNode(outMath, 0);
+      } catch (e) {
+        return rawMathml;
+      }
+    }
+
+    function convertLatexToMathMLOffline(latex) {
+      let s = (latex || '').trim();
+      if (!s) return '';
+      s = s.replace(/^\$\$([\s\S]*)\$\$$/, '$1')
+        .replace(/^\\\[([\s\S]*)\\\]$/, '$1')
+        .replace(/^\$([\s\S]*)\$$/, '$1')
+        .replace(/^\\\(([\s\S]*)\\\)$/, '$1')
+        .trim();
+
+      function extractGroup(str, startIdx) {
+        if (str[startIdx] !== '{') {
+          if (str[startIdx] === '\\') {
+            const m = str.slice(startIdx).match(/^\\[a-zA-Z]+|^\\[^a-zA-Z]/);
+            if (m) return { content: m[0], nextIdx: startIdx + m[0].length };
+          }
+          return { content: str[startIdx] || '', nextIdx: startIdx + 1 };
+        }
+        let depth = 0;
+        let i = startIdx;
+        while (i < str.length) {
+          if (str[i] === '\\') { i += 2; continue; }
+          if (str[i] === '{') depth++;
+          else if (str[i] === '}') {
+            depth--;
+            if (depth === 0) return { content: str.slice(startIdx + 1, i), nextIdx: i + 1 };
+          }
+          i++;
+        }
+        return { content: str.slice(startIdx + 1), nextIdx: str.length };
+      }
+
+      function parseString(str) {
+        let out = '';
+        let i = 0;
+        const len = str.length;
+
+        while (i < len) {
+          const c = str[i];
+          if (/\s/.test(c)) { i++; continue; }
+
+          if (str.startsWith('\\begin', i)) {
+            const envMatch = str.slice(i).match(/^\\begin\{([a-zA-Z*]+)\}/);
+            if (envMatch) {
+              const envName = envMatch[1];
+              const endTag = `\\end{${envName}}`;
+              const endIdx = str.indexOf(endTag, i + envMatch[0].length);
+              const body = endIdx !== -1 ? str.slice(i + envMatch[0].length, endIdx) : str.slice(i + envMatch[0].length);
+              i = endIdx !== -1 ? endIdx + endTag.length : len;
+
+              const rows = body.split('\\\\').map(r => r.trim()).filter(r => r.length > 0);
+              let tableContent = '<mtable>';
+              for (const row of rows) {
+                tableContent += '<mtr>';
+                const cells = row.split('&');
+                for (const cell of cells) tableContent += `<mtd><mrow>${parseString(cell.trim())}</mrow></mtd>`;
+                tableContent += '</mtr>';
+              }
+              tableContent += '</mtable>';
+
+              if (envName === 'pmatrix') out += `<mrow><mo>(</mo>${tableContent}<mo>)</mo></mrow>`;
+              else if (envName === 'bmatrix') out += `<mrow><mo>[</mo>${tableContent}<mo>]</mo></mrow>`;
+              else if (envName === 'vmatrix') out += `<mrow><mo>|</mo>${tableContent}<mo>|</mo></mrow>`;
+              else if (envName === 'cases') out += `<mrow><mo>{</mo>${tableContent}</mrow>`;
+              else out += tableContent;
+              continue;
+            }
+          }
+
+          if (str.startsWith('\\frac', i) || str.startsWith('\\dfrac', i)) {
+            const cmdLen = str.startsWith('\\dfrac', i) ? 6 : 5;
+            let idx = i + cmdLen;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            const num = extractGroup(str, idx);
+            idx = num.nextIdx;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            const den = extractGroup(str, idx);
+            i = den.nextIdx;
+            out += `<mfrac><mrow>${parseString(num.content)}</mrow><mrow>${parseString(den.content)}</mrow></mfrac>`;
+            continue;
+          }
+
+          if (str.startsWith('\\sqrt', i)) {
+            let idx = i + 5;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            let rootIndex = null;
+            if (str[idx] === '[') {
+              const closeBracket = str.indexOf(']', idx);
+              if (closeBracket !== -1) {
+                rootIndex = str.slice(idx + 1, closeBracket);
+                idx = closeBracket + 1;
+                while (idx < len && /\s/.test(str[idx])) idx++;
+              }
+            }
+            const rad = extractGroup(str, idx);
+            i = rad.nextIdx;
+            if (rootIndex !== null) out += `<mroot><mrow>${parseString(rad.content)}</mrow><mrow>${parseString(rootIndex)}</mrow></mroot>`;
+            else out += `<msqrt><mrow>${parseString(rad.content)}</mrow></msqrt>`;
+            continue;
+          }
+
+          if (str.startsWith('\\text', i) || str.startsWith('\\mathrm', i) || str.startsWith('\\mathbf', i)) {
+            const cmdMatch = str.slice(i).match(/^\\[a-zA-Z]+/);
+            const cmd = cmdMatch ? cmdMatch[0] : '\\text';
+            let idx = i + cmd.length;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            const grp = extractGroup(str, idx);
+            i = grp.nextIdx;
+            if (cmd === '\\mathbf') out += `<mi mathvariant="bold">${escapeXmlText(grp.content)}</mi>`;
+            else out += `<mtext>${escapeXmlText(grp.content)}</mtext>`;
+            continue;
+          }
+
+          if (str.startsWith('\\left', i)) {
+            let idx = i + 5;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            let delim = str[idx] || '';
+            if (delim === '\\') { delim = str[idx + 1] || ''; idx += 2; } else idx += 1;
+            i = idx;
+            out += delim === '.' ? '' : `<mo>${escapeXmlText(delim)}</mo>`;
+            continue;
+          }
+          if (str.startsWith('\\right', i)) {
+            let idx = i + 6;
+            while (idx < len && /\s/.test(str[idx])) idx++;
+            let delim = str[idx] || '';
+            if (delim === '\\') { delim = str[idx + 1] || ''; idx += 2; } else idx += 1;
+            i = idx;
+            out += delim === '.' ? '' : `<mo>${escapeXmlText(delim)}</mo>`;
+            continue;
+          }
+
+          if (c === '\\') {
+            const m = str.slice(i).match(/^\\[a-zA-Z]+|^\\[^a-zA-Z]/);
+            if (m) {
+              const cmd = m[0];
+              const name = cmd.slice(1);
+              i += cmd.length;
+
+              let baseElem = '';
+              if (LATEX_GREEK_MAP[name]) baseElem = `<mi>${LATEX_GREEK_MAP[name]}</mi>`;
+              else if (LATEX_OPERATORS[name]) baseElem = `<mo>${LATEX_OPERATORS[name]}</mo>`;
+              else if (LATEX_SYMBOLS_MAP[name] !== undefined) {
+                const symVal = LATEX_SYMBOLS_MAP[name];
+                baseElem = symVal.trim() === '' ? `<mspace width="0.33em" />` : `<mo>${escapeXmlText(symVal)}</mo>`;
+              } else {
+                baseElem = `<mi>${escapeXmlText(name)}</mi>`;
+              }
+
+              const scripts = checkScripts(str, i);
+              if (scripts) { i = scripts.nextIdx; out += formatScripts(baseElem, scripts.sub, scripts.sup); }
+              else out += baseElem;
+              continue;
+            }
+          }
+
+          if (c === '{') {
+            const grp = extractGroup(str, i);
+            i = grp.nextIdx;
+            const inner = parseString(grp.content);
+            const scripts = checkScripts(str, i);
+            if (scripts) { i = scripts.nextIdx; out += formatScripts(`<mrow>${inner}</mrow>`, scripts.sub, scripts.sup); }
+            else out += `<mrow>${inner}</mrow>`;
+            continue;
+          }
+
+          if (/[0-9]/.test(c)) {
+            const numMatch = str.slice(i).match(/^[0-9]+(\.[0-9]+)?/);
+            const val = numMatch ? numMatch[0] : c;
+            i += val.length;
+            const baseElem = `<mn>${val}</mn>`;
+            const scripts = checkScripts(str, i);
+            if (scripts) { i = scripts.nextIdx; out += formatScripts(baseElem, scripts.sub, scripts.sup); }
+            else out += baseElem;
+            continue;
+          }
+
+          if (/[a-zA-Z]/.test(c)) {
+            i += 1;
+            const baseElem = `<mi>${c}</mi>`;
+            const scripts = checkScripts(str, i);
+            if (scripts) { i = scripts.nextIdx; out += formatScripts(baseElem, scripts.sub, scripts.sup); }
+            else out += baseElem;
+            continue;
+          }
+
+          i += 1;
+          const baseElem = `<mo>${escapeXmlText(c)}</mo>`;
+          const scripts = checkScripts(str, i);
+          if (scripts) { i = scripts.nextIdx; out += formatScripts(baseElem, scripts.sub, scripts.sup); }
+          else out += baseElem;
+        }
+        return out;
+      }
+
+      function checkScripts(str, idx) {
+        let sub = null, sup = null, cur = idx, found = false;
+        while (cur < str.length) {
+          while (cur < str.length && /\s/.test(str[cur])) cur++;
+          if (cur < str.length && str[cur] === '_') {
+            found = true; cur++;
+            while (cur < str.length && /\s/.test(str[cur])) cur++;
+            const g = extractGroup(str, cur);
+            sub = parseString(g.content); cur = g.nextIdx;
+          } else if (cur < str.length && str[cur] === '^') {
+            found = true; cur++;
+            while (cur < str.length && /\s/.test(str[cur])) cur++;
+            const g = extractGroup(str, cur);
+            sup = parseString(g.content); cur = g.nextIdx;
+          } else break;
+        }
+        return found ? { sub, sup, nextIdx: cur } : null;
+      }
+
+      function formatScripts(base, sub, sup) {
+        if (sub && sup) return `<msubsup>${base}<mrow>${sub}</mrow><mrow>${sup}</mrow></msubsup>`;
+        if (sub) return `<msub>${base}<mrow>${sub}</mrow></msub>`;
+        if (sup) return `<msup>${base}<mrow>${sup}</mrow></msup>`;
+        return base;
+      }
+
+      return `<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><mrow>${parseString(s)}</mrow></math>`;
+    }
+
+    function convertMathMLToLatex(mathXml) {
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(mathXml, 'text/xml');
+        if (doc.querySelector('parsererror')) return null;
+
+        function walk(node) {
+          if (!node) return '';
+          if (node.nodeType === 3) return node.textContent.trim();
+          if (node.nodeType !== 1) return '';
+          const tag = (node.localName || node.tagName || '').toLowerCase().replace(/^mml:/, '');
+
+          if (tag === 'annotation' || tag === 'annotation-xml') return '';
+          if (tag === 'math' || tag === 'mrow' || tag === 'semantics') return Array.from(node.childNodes).map(walk).filter(Boolean).join(' ');
+          if (tag === 'mfrac') {
+            const c = Array.from(node.children);
+            return `\\frac{${c[0] ? walk(c[0]) : ''}}{${c[1] ? walk(c[1]) : ''}}`;
+          }
+          if (tag === 'msqrt') return `\\sqrt{${Array.from(node.childNodes).map(walk).filter(Boolean).join(' ')}}`;
+          if (tag === 'mroot') {
+            const c = Array.from(node.children);
+            return `\\sqrt[${c[1] ? walk(c[1]) : ''}]{${c[0] ? walk(c[0]) : ''}}`;
+          }
+          if (tag === 'msup') {
+            const c = Array.from(node.children);
+            return `{${c[0] ? walk(c[0]) : ''}}^{${c[1] ? walk(c[1]) : ''}}`;
+          }
+          if (tag === 'msub') {
+            const c = Array.from(node.children);
+            return `{${c[0] ? walk(c[0]) : ''}}_{${c[1] ? walk(c[1]) : ''}}`;
+          }
+          if (tag === 'msubsup') {
+            const c = Array.from(node.children);
+            return `{${c[0] ? walk(c[0]) : ''}}_{${c[1] ? walk(c[1]) : ''}}^{${c[2] ? walk(c[2]) : ''}}`;
+          }
+          if (tag === 'mtable') {
+            const rows = Array.from(node.querySelectorAll('mtr')).map(tr =>
+              Array.from(tr.querySelectorAll('mtd')).map(td => walk(td)).join(' & ')
+            ).join(' \\\\ ');
+            return `\\begin{matrix} ${rows} \\end{matrix}`;
+          }
+          if (tag === 'mtext') return `\\text{${node.textContent}}`;
+          if (tag === 'mn') return node.textContent.trim();
+          if (tag === 'mi' || tag === 'mo') {
+            const txt = node.textContent.trim();
+            return UNICODE_TO_LATEX[txt] || txt;
+          }
+          return Array.from(node.childNodes).map(walk).filter(Boolean).join(' ');
+        }
+
+        const res = walk(doc.documentElement);
+        return res ? res.replace(/\s+/g, ' ').trim() : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function extractPureMathMLFromKaTeX(latex) {
+      const trimmed = (latex || '').trim();
+      if (!trimmed) return '';
+      if (isMathMLString(trimmed)) return trimmed;
+      if (typeof window.katex !== 'undefined') {
+        try {
+          const rawMathmlHtml = katex.renderToString(trimmed, {
+            displayMode: true,
+            output: 'mathml',
+            throwOnError: false,
+            trust: false
+          });
+          const match = rawMathmlHtml.match(/<math[\s\S]*?<\/math>/i);
+          let mathXml = match ? match[0] : rawMathmlHtml;
+          if (!mathXml.includes('xmlns=')) mathXml = mathXml.replace('<math', '<math xmlns="http://www.w3.org/1998/Math/MathML" display="block"');
+          else if (!mathXml.includes('display=')) mathXml = mathXml.replace('<math', '<math display="block"');
+          return mathXml;
+        } catch (err) {
+          return convertLatexToMathMLOffline(trimmed);
+        }
+      }
+      return convertLatexToMathMLOffline(trimmed);
+    }
+
+    function formatXmlPretty(xml) {
+      if (!xml || xml.startsWith('<!--')) return xml;
+      let formatted = '';
+      const reg = /(>)(<)(\/*)/g;
+      const xmlClean = xml.replace(reg, '$1\n$2$3');
+      let pad = 0;
+      const lines = xmlClean.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        let indent = 0;
+        const line = lines[i];
+        if (line.match(/.+<\/\w[^>]*>$/)) indent = 0;
+        else if (line.match(/^<\/\w/)) { if (pad !== 0) pad -= 1; }
+        else if (line.match(/^<\w[^>]*[^\/]>.*$/)) indent = 1;
+        formatted += '  '.repeat(pad) + line + '\n';
+        pad += indent;
+      }
+      return formatted.trim();
+    }
+
+    function convertToNamespacedMathML(mathXml) {
+      if (!mathXml) return '';
+      const clean = convertToInDesignMathML(mathXml, true);
+      let ns = clean.replace(/<(\/?)([a-zA-Z0-9:-]+)(\s|>|\/>)/g, (full, slash, tag, after) => {
+        if (tag.startsWith('mml:')) return full;
+        return `<${slash}mml:${tag}${after}`;
+      });
+      ns = ns.replace('xmlns="http://www.w3.org/1998/Math/MathML"', 'xmlns:mml="http://www.w3.org/1998/Math/MathML"');
+      return formatXmlPretty(ns);
+    }
+
+    function formatMathMLByMode(rawMathml, mode) {
+      if (!rawMathml) return '';
+      if (mode === 'indesign') return convertToInDesignMathML(rawMathml, false);
+      if (mode === 'indesign-min') return convertToInDesignMathML(rawMathml, true);
+      if (mode === 'mml') return convertToNamespacedMathML(rawMathml);
+      if (mode === 'standard') return formatXmlPretty(rawMathml);
+      return rawMathml;
+    }
+
+    function latexToAsciiMathApprox(latex) {
+      return (latex || '')
+        .replace(/\\dfrac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+        .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+        .replace(/\\sqrt\{([^}]+)\}/g, 'sqrt($1)')
+        .replace(/\\int_\{([^}]+)\}\^\{([^}]+)\}/g, 'int_($1)^($2)')
+        .replace(/\\sum_\{([^}]+)\}\^\{([^}]+)\}/g, 'sum_($1)^($2)')
+        .replace(/\\infty/g, 'oo')
+        .replace(/\\alpha/g, 'alpha').replace(/\\beta/g, 'beta').replace(/\\gamma/g, 'gamma').replace(/\\pi/g, 'pi')
+        .replace(/\\pm/g, '+-').replace(/\\times/g, 'xx').replace(/\\cdot/g, '*').replace(/\\leq/g, '<=').replace(/\\geq/g, '>=').replace(/\\neq/g, '!=')
+        .replace(/\\\,/g, ' ');
+    }
+
+    function latexToTypstApprox(latex) {
+      return (latex || '')
+        .replace(/\\dfrac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+        .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+        .replace(/\\sqrt\{([^}]+)\}/g, 'sqrt($1)')
+        .replace(/\\infty/g, 'oo').replace(/\\int/g, 'integral').replace(/\\sum/g, 'sum').replace(/\\prod/g, 'product')
+        .replace(/\\partial/g, 'diff').replace(/\\nabla/g, 'nabla').replace(/\\mathbf\{([^}]+)\}/g, 'bold($1)')
+        .replace(/\\([a-zA-Z]+)/g, '$1');
+    }
+
+    const undoStack = [];
+    const redoStack = [];
+    let lastRecordedLatex = '';
+
+    function pushUndoState(val) {
+      if (val === undefined || val === lastRecordedLatex) return;
+      undoStack.push(lastRecordedLatex);
+      if (undoStack.length > 50) undoStack.shift();
+      redoStack.length = 0;
+      lastRecordedLatex = val;
+    }
+
+    function checkMathMLSymmetry(mathml) {
+      try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(mathml, 'text/xml');
+        const parserError = doc.querySelector('parsererror');
+        if (parserError) {
+          const errText = parserError.textContent.slice(0, 90).replace(/\s+/g, ' ');
+          return { ok: false, issues: [`MathML XML 未閉合: ${errText}`], braceDepth: 0, stack: [] };
+        }
+        return { ok: true, issues: [], braceDepth: 0, stack: [] };
+      } catch (e) {
+        return { ok: false, issues: [`MathML 語法異常: ${e.message}`], braceDepth: 0, stack: [] };
+      }
+    }
+
+    function checkLatexSymmetry(latex) {
+      const s = latex || '';
+      if (isMathMLString(s)) return checkMathMLSymmetry(s);
+
+      let braceDepth = 0;
+      const stack = [];
+      const issues = [];
+      let i = 0;
+
+      while (i < s.length) {
+        if (s[i] === '\\') {
+          const remaining = s.slice(i);
+          const beginM = remaining.match(/^\\begin\{([^}]+)\}/);
+          if (beginM) { stack.push({ type: 'env', name: beginM[1] }); i += beginM[0].length; continue; }
+          const endM = remaining.match(/^\\end\{([^}]+)\}/);
+          if (endM) {
+            const envName = endM[1];
+            let foundIdx = -1;
+            for (let j = stack.length - 1; j >= 0; j--) {
+              if (stack[j].type === 'env' && stack[j].name === envName) { foundIdx = j; break; }
+            }
+            if (foundIdx !== -1) stack.splice(foundIdx, 1);
+            else issues.push(`多出 \\end{${envName}}`);
+            i += endM[0].length;
+            continue;
+          }
+          const leftM = remaining.match(/^\\left(?![a-zA-Z])/);
+          if (leftM) { stack.push({ type: 'left' }); i += 5; continue; }
+          const rightM = remaining.match(/^\\right(?![a-zA-Z])/);
+          if (rightM) {
+            let foundIdx = -1;
+            for (let j = stack.length - 1; j >= 0; j--) {
+              if (stack[j].type === 'left') { foundIdx = j; break; }
+            }
+            if (foundIdx !== -1) stack.splice(foundIdx, 1);
+            else issues.push(`多出 \\right`);
+            i += 6;
+            continue;
+          }
+          i += 2;
+          continue;
+        }
+
+        if (s[i] === '{') { braceDepth++; stack.push({ type: 'brace' }); }
+        else if (s[i] === '}') {
+          braceDepth--;
+          let foundIdx = -1;
+          for (let j = stack.length - 1; j >= 0; j--) {
+            if (stack[j].type === 'brace') { foundIdx = j; break; }
+          }
+          if (foundIdx !== -1) stack.splice(foundIdx, 1);
+        }
+        i++;
+      }
+
+      if (braceDepth > 0) issues.push(`缺少 ${braceDepth} 個 "}"`);
+      else if (braceDepth < 0) issues.push(`多出 ${Math.abs(braceDepth)} 個 "}"`);
+
+      const unclosedEnvs = stack.filter(item => item.type === 'env');
+      if (unclosedEnvs.length > 0) issues.push(`\\begin{${unclosedEnvs[unclosedEnvs.length - 1].name}} 未閉合`);
+
+      const unclosedLefts = stack.filter(item => item.type === 'left');
+      if (unclosedLefts.length > 0) issues.push(`缺少 ${unclosedLefts.length} 個 \\right.`);
+
+      return { ok: issues.length === 0, issues, braceDepth, stack };
+    }
+
+    function autoFixLatexSymmetry(latex) {
+      let s = (latex || '').trim();
+      if (!s || isMathMLString(s)) return s;
+      const sym = checkLatexSymmetry(s);
+      if (sym.ok) return s;
+
+      for (let i = sym.stack.length - 1; i >= 0; i--) {
+        const item = sym.stack[i];
+        if (item.type === 'env') s += `\n\\end{${item.name}}`;
+        else if (item.type === 'left') s += ' \\right.';
+        else if (item.type === 'brace') s += '}';
+      }
+
+      const recheck = checkLatexSymmetry(s);
+      if (recheck.braceDepth > 0) s += '}'.repeat(recheck.braceDepth);
+      return s;
+    }
+
+    function binarizeCurrentImage() {
+      if (!state.currentImageBase64) return;
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width || 680;
+        canvas.height = img.naturalHeight || img.height || 220;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const d = imgData.data;
+        let sum = 0;
+        for (let i = 0; i < d.length; i += 4) sum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const mean = sum / (d.length / 4);
+        const invertNeeded = mean < 128;
+        const threshold = mean * 0.88;
+        for (let i = 0; i < d.length; i += 4) {
+          const gray = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+          const isInk = invertNeeded ? (gray > mean * 1.12) : (gray < threshold);
+          const val = isInk ? 0 : 255;
+          d[i] = val; d[i + 1] = val; d[i + 2] = val; d[i + 3] = 255;
+        }
+        ctx.putImageData(imgData, 0, 0);
+        const newDataUrl = canvas.toDataURL('image/png');
+        state.currentImageBase64 = newDataUrl;
+        document.getElementById('ocrPreviewImg').src = newDataUrl;
+        showToast('已完成高對比強化', 'success');
+      };
+      img.src = state.currentImageBase64;
+    }
+
+    function validateApiKeyFormat(rawKey, provider) {
+      const k = (rawKey || '');
+      if (!k) return { valid: true };
+      const trimmed = k.trim();
+      if (trimmed.startsWith('sk-ant-') && provider !== 'anthropic') {
+        return { valid: false, suggestedProvider: 'anthropic', reason: '偵測到 Anthropic 金鑰格式，但目前選單為 ' + provider };
+      }
+      if (trimmed.startsWith('AIza') && provider !== 'gemini') {
+        return { valid: false, suggestedProvider: 'gemini', reason: '偵測到 Gemini 金鑰格式，但目前選單為 ' + provider };
+      }
+      if (trimmed.startsWith('sk-') && !trimmed.startsWith('sk-ant-') && provider === 'gemini') {
+        return { valid: false, suggestedProvider: 'openai', reason: '偵測到 sk- 金鑰格式，建議切換為 OpenAI 或相容端點' };
+      }
+      if (k !== trimmed) {
+        return { valid: false, suggestedProvider: provider, reason: '金鑰前後含空白字元' };
+      }
+      return { valid: true };
+    }
+
+    function buildOutputVariantRow(labelText, codeText, copyBtnClass) {
+      const row = document.createElement('div');
+      row.className = 'ls-list-item';
+
+      const left = document.createElement('div');
+      left.className = 'ls-list-item-main';
+      const lbl = document.createElement('span');
+      lbl.className = 'ls-list-item-label';
+      lbl.textContent = labelText;
+      const code = document.createElement('code');
+      code.className = 'ls-mono ls-truncate ls-list-item-code';
+      code.textContent = codeText;
+      left.appendChild(lbl);
+      left.appendChild(code);
+
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = copyBtnClass || 'btn btn-secondary btn-sm btn-xs';
+      copyBtn.textContent = '複製';
+      copyBtn.addEventListener('click', () => copyTextToClipboard(codeText, labelText, copyBtn));
+
+      row.appendChild(left);
+      row.appendChild(copyBtn);
+      return row;
+    }
+
+    function updateAllOutputs() {
+      const latexInput = document.getElementById('latexInput');
+      const rawInput = latexInput.value;
+      const trimmed = rawInput.trim();
+      const isMml = isMathMLString(trimmed);
+
+      const sym = checkLatexSymmetry(trimmed);
+      const guardBanner = document.getElementById('syntaxGuardBanner');
+      const guardMsg = document.getElementById('syntaxGuardMessage');
+
+      if (!sym.ok) {
+        guardBanner.hidden = false;
+        guardMsg.textContent = sym.issues.join('、');
+      } else {
+        guardBanner.hidden = true;
+      }
+
+      const renderTarget = document.getElementById('katexRenderTarget');
+      const errorBox = document.getElementById('katexErrorBox');
+      const statusBadge = document.getElementById('renderStatusBadge');
+
+      if (!trimmed) {
+        renderTarget.innerHTML = '';
+        errorBox.hidden = true;
+        statusBadge.textContent = '等待輸入';
+        statusBadge.className = 'ls-status-pill';
+        document.getElementById('outputLatexText').value = '';
+        document.getElementById('outputMathmlText').value = '';
+        document.getElementById('escapedListContainer').innerHTML = '';
+        document.getElementById('extraFormatsContainer').innerHTML = '';
+        return;
+      }
+
+      let rawMathml = '';
+      let finalMathml = '';
+      const mathmlMode = document.getElementById('mathmlFormatSelect').value;
+
+      if (isMml) {
+        rawMathml = trimmed;
+        const mmlCheck = checkMathMLSymmetry(trimmed);
+        if (!mmlCheck.ok) {
+          errorBox.textContent = mmlCheck.issues[0];
+          errorBox.hidden = false;
+          statusBadge.textContent = '語法需檢查';
+          statusBadge.className = 'ls-status-pill is-warning';
+          renderTarget.textContent = mmlCheck.issues[0];
+        } else {
+          errorBox.hidden = true;
+          statusBadge.textContent = 'MathML 正常';
+          statusBadge.className = 'ls-status-pill is-success';
+          const parser = new DOMParser();
+          const doc = parser.parseFromString(convertToInDesignMathML(trimmed, true), 'application/xml');
+          renderTarget.innerHTML = '';
+          if (doc.documentElement && !doc.querySelector('parsererror')) {
+            renderTarget.appendChild(document.importNode(doc.documentElement, true));
+          }
+        }
+
+        finalMathml = formatMathMLByMode(trimmed, mathmlMode);
+        document.getElementById('outputMathmlText').value = finalMathml;
+
+        const convertedTex = convertMathMLToLatex(trimmed);
+        const wrapMode = document.getElementById('latexWrapModeSelect').value;
+        let formattedLatex = convertedTex || trimmed;
+        if (wrapMode === 'inline-dollar') formattedLatex = `$${formattedLatex}$`;
+        else if (wrapMode === 'block-dollar') formattedLatex = `$$\n${formattedLatex}\n$$`;
+        else if (wrapMode === 'inline-paren') formattedLatex = `\\(${formattedLatex}\\)`;
+        else if (wrapMode === 'block-bracket') formattedLatex = `\\[\n${formattedLatex}\n\\]`;
+        document.getElementById('outputLatexText').value = formattedLatex;
+
+      } else if (typeof window.katex !== 'undefined') {
+        try {
+          katex.render(trimmed, renderTarget, { displayMode: true, throwOnError: true, trust: false });
+          errorBox.hidden = true;
+          statusBadge.textContent = '渲染正常';
+          statusBadge.className = 'ls-status-pill is-success';
+        } catch (err) {
+          try {
+            katex.render(trimmed, renderTarget, { displayMode: true, throwOnError: false, trust: false });
+            errorBox.textContent = err.message;
+            errorBox.hidden = false;
+            statusBadge.textContent = '語法需檢查';
+            statusBadge.className = 'ls-status-pill is-warning';
+          } catch (e2) {
+            renderTarget.textContent = trimmed;
+            errorBox.textContent = err.message;
+            errorBox.hidden = false;
+          }
+        }
+
+        const wrapMode = document.getElementById('latexWrapModeSelect').value;
+        let formattedLatex = trimmed;
+        if (wrapMode === 'inline-dollar') formattedLatex = `$${trimmed}$`;
+        else if (wrapMode === 'block-dollar') formattedLatex = `$$\n${trimmed}\n$$`;
+        else if (wrapMode === 'inline-paren') formattedLatex = `\\(${trimmed}\\)`;
+        else if (wrapMode === 'block-bracket') formattedLatex = `\\[\n${trimmed}\n\\]`;
+        document.getElementById('outputLatexText').value = formattedLatex;
+
+        rawMathml = extractPureMathMLFromKaTeX(trimmed);
+        finalMathml = formatMathMLByMode(rawMathml, mathmlMode);
+        document.getElementById('outputMathmlText').value = finalMathml;
+
+      } else {
+        rawMathml = convertLatexToMathMLOffline(trimmed);
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(convertToInDesignMathML(rawMathml, true), 'application/xml');
+        renderTarget.innerHTML = '';
+        if (doc.documentElement && !doc.querySelector('parsererror')) {
+          renderTarget.appendChild(document.importNode(doc.documentElement, true));
+        }
+        errorBox.hidden = true;
+        statusBadge.textContent = '離線 MathML';
+        statusBadge.className = 'ls-status-pill is-primary';
+
+        const wrapMode = document.getElementById('latexWrapModeSelect').value;
+        let formattedLatex = trimmed;
+        if (wrapMode === 'inline-dollar') formattedLatex = `$${trimmed}$`;
+        else if (wrapMode === 'block-dollar') formattedLatex = `$$\n${trimmed}\n$$`;
+        else if (wrapMode === 'inline-paren') formattedLatex = `\\(${trimmed}\\)`;
+        else if (wrapMode === 'block-bracket') formattedLatex = `\\[\n${trimmed}\n\\]`;
+        document.getElementById('outputLatexText').value = formattedLatex;
+
+        finalMathml = formatMathMLByMode(rawMathml, mathmlMode);
+        document.getElementById('outputMathmlText').value = finalMathml;
+      }
+
+      const texForExtras = isMml ? (convertMathMLToLatex(trimmed) || trimmed) : trimmed;
+
+      const escapedVariants = [
+        { label: '行內 $...$', val: `$${texForExtras}$` },
+        { label: '獨立 $$...$$', val: `$$${texForExtras}$$` },
+        { label: 'LaTeX \\(...\\)', val: `\\(${texForExtras}\\)` },
+        { label: 'LaTeX \\[...\\]', val: `\\[${texForExtras}\\]` },
+        { label: '雙反斜線跳脫', val: texForExtras.replace(/\\/g, '\\\\') },
+        { label: 'JSON 字串', val: JSON.stringify(texForExtras) }
+      ];
+      const escapedContainer = document.getElementById('escapedListContainer');
+      escapedContainer.innerHTML = '';
+      escapedVariants.forEach(item => {
+        escapedContainer.appendChild(buildOutputVariantRow(item.label, item.val));
+      });
+
+      const inDesignMml = convertToInDesignMathML(rawMathml, false);
+      const extraFormats = [
+        { label: 'InDesign 數學運算式 (XML)', val: inDesignMml },
+        { label: 'Typst 語法', val: `$ ${latexToTypstApprox(texForExtras)} $` },
+        { label: 'AsciiMath 語法', val: latexToAsciiMathApprox(texForExtras) },
+        { label: 'HTML 內嵌 MathML', val: inDesignMml || finalMathml }
+      ];
+      const extraContainer = document.getElementById('extraFormatsContainer');
+      extraContainer.innerHTML = '';
+      extraFormats.forEach(item => {
+        extraContainer.appendChild(buildOutputVariantRow(item.label, item.val));
+      });
+    }
+
+    function renderSymbolPalette() {
+      const tabsContainer = document.getElementById('symbolCategoryTabs');
+      const gridContainer = document.getElementById('symbolPaletteGrid');
+      tabsContainer.innerHTML = '';
+      gridContainer.innerHTML = '';
+
+      SYMBOL_CATEGORIES.forEach(cat => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('role', 'tab');
+        const active = cat.id === state.activeSymbolCat;
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.tabIndex = active ? 0 : -1;
+        btn.className = `btn btn-sm btn-xs ${active ? 'btn-primary' : 'btn-secondary'}`;
+        btn.textContent = cat.name;
+        btn.addEventListener('click', () => {
+          state.activeSymbolCat = cat.id;
+          renderSymbolPalette();
+        });
+        tabsContainer.appendChild(btn);
+      });
+
+      const activeCat = SYMBOL_CATEGORIES.find(c => c.id === state.activeSymbolCat) || SYMBOL_CATEGORIES[0];
+      activeCat.items.forEach(item => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ls-symbol-btn';
+        btn.title = item.tex;
+        btn.setAttribute('aria-label', `${item.label} (${item.tex.trim()})`);
+        const span = document.createElement('span');
+        span.className = 'ls-math-font';
+        span.style.fontWeight = '700';
+        span.style.fontSize = '14px';
+        span.textContent = item.label;
+        btn.appendChild(span);
+        btn.addEventListener('click', () => insertAtCursor(item.tex));
+        gridContainer.appendChild(btn);
+      });
+    }
+
+    function insertAtCursor(tex) {
+      const ta = document.getElementById('latexInput');
+      pushUndoState(ta.value);
+      const start = ta.selectionStart || 0;
+      const end = ta.selectionEnd || 0;
+      const val = ta.value;
+      ta.value = val.slice(0, start) + tex + val.slice(end);
+      const pos = start + tex.length;
+      ta.focus();
+      ta.setSelectionRange(pos, pos);
+      pushUndoState(ta.value);
+      updateAllOutputs();
+    }
+
+    function wrapSelection(prefix, suffix) {
+      const ta = document.getElementById('latexInput');
+      pushUndoState(ta.value);
+      const start = ta.selectionStart || 0;
+      const end = ta.selectionEnd || 0;
+      const selected = ta.value.slice(start, end) || 'x';
+      const replacement = `${prefix}${selected}${suffix}`;
+      ta.value = ta.value.slice(0, start) + replacement + ta.value.slice(end);
+      ta.focus();
+      ta.setSelectionRange(start + prefix.length, start + prefix.length + selected.length);
+      pushUndoState(ta.value);
+      updateAllOutputs();
+    }
+
+    function renderHistoryList() {
+      const container = document.getElementById('historyListContainer');
+      const badge = document.getElementById('historyCountBadge');
+      badge.textContent = String(state.history.length);
+      container.innerHTML = '';
+
+      state.history.forEach(item => {
+        const row = document.createElement('div');
+        row.className = 'ls-list-item';
+
+        const info = document.createElement('div');
+        info.className = 'ls-list-item-main is-clickable';
+        info.tabIndex = 0;
+        info.setAttribute('role', 'button');
+        info.setAttribute('aria-label', `載入公式：${item.title}`);
+
+        const titleRow = document.createElement('div');
+        titleRow.className = 'ls-row-wrap';
+        const title = document.createElement('span');
+        title.className = 'ls-list-item-title';
+        title.textContent = item.title;
+        const time = document.createElement('span');
+        time.className = 'ls-status-pill';
+        time.textContent = item.time;
+        titleRow.appendChild(title);
+        titleRow.appendChild(time);
+
+        const code = document.createElement('code');
+        code.className = 'ls-mono ls-truncate ls-history-code';
+        code.textContent = item.latex;
+
+        const loadItem = () => {
+          const ta = document.getElementById('latexInput');
+          pushUndoState(ta.value);
+          ta.value = item.latex;
+          pushUndoState(ta.value);
+          updateAllOutputs();
+          showToast(`已載入：${item.title}`, 'info');
+        };
+        info.appendChild(titleRow);
+        info.appendChild(code);
+        info.addEventListener('click', loadItem);
+        info.addEventListener('keydown', e => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            loadItem();
+          }
+        });
+
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'btn btn-secondary btn-sm btn-xs';
+        copyBtn.textContent = '複製';
+        copyBtn.addEventListener('click', () => copyTextToClipboard(item.latex, item.title, copyBtn));
+
+        row.appendChild(info);
+        row.appendChild(copyBtn);
+        container.appendChild(row);
+      });
+    }
+
+    function generateSampleFormulaCanvas(sampleKey) {
+      const sample = SAMPLE_FORMULAS[sampleKey] || SAMPLE_FORMULAS.gaussian;
+      const canvas = document.createElement('canvas');
+      canvas.width = 680;
+      canvas.height = 200;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'bold 13px system-ui, sans-serif';
+      ctx.fillText(sample.title, 24, 34);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = '22px "Cambria Math", "Times New Roman", serif';
+      sample.lines.forEach((line, idx) => {
+        ctx.fillText(line, 28, 76 + idx * 34);
+      });
+      return canvas.toDataURL('image/png');
+    }
+
+    function loadSampleFormula(sampleKey, autoPopulateEditor = true) {
+      const sample = SAMPLE_FORMULAS[sampleKey];
+      if (!sample) return;
+      state.currentSampleKey = sampleKey;
+      state.imageRotation = 0;
+      state.imageInverted = false;
+      const dataUrl = generateSampleFormulaCanvas(sampleKey);
+      state.currentImageBase64 = dataUrl;
+      state.currentImageMime = 'image/png';
+
+      const imgEl = document.getElementById('ocrPreviewImg');
+      imgEl.src = dataUrl;
+      imgEl.style.transform = 'none';
+      imgEl.style.filter = 'none';
+      document.getElementById('ocrImageMeta').textContent = `${sampleKey}.png`;
+      document.getElementById('uploadEmptyState').hidden = true;
+      document.getElementById('uploadPreviewState').hidden = false;
+
+      if (autoPopulateEditor && document.getElementById('chkReplaceOnOcr').checked) {
+        const ta = document.getElementById('latexInput');
+        pushUndoState(ta.value);
+        ta.value = sample.latex;
+        pushUndoState(ta.value);
+        updateAllOutputs();
+      }
+    }
+
+    function handleImageFile(file) {
+      if (!file || !file.type.startsWith('image/')) {
+        showToast('請選擇有效的圖片檔案', 'warning');
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = e => {
+        state.currentImageBase64 = e.target.result;
+        state.currentImageMime = file.type || 'image/png';
+        state.currentSampleKey = null;
+        state.imageRotation = 0;
+        state.imageInverted = false;
+        const imgEl = document.getElementById('ocrPreviewImg');
+        imgEl.src = state.currentImageBase64;
+        imgEl.style.transform = 'none';
+        imgEl.style.filter = 'none';
+        document.getElementById('ocrImageMeta').textContent = file.name || 'clipboard.png';
+        document.getElementById('uploadEmptyState').hidden = true;
+        document.getElementById('uploadPreviewState').hidden = false;
+        if (document.getElementById('chkAutoAnalyzeOnLoad').checked) {
+          analyzeCurrentImage();
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function callAiModel({ prompt, imageBase64, imageMime }) {
+      const key = state.apiKey.trim();
+      if (!key) throw new Error('尚未設定 API Key，請先於上方輸入或點擊「設定 API Key」');
+
+      const provider = state.provider;
+      const model = state.model.trim();
+      const sys = state.systemPrompt || DEFAULT_SYSTEM_PROMPT;
+
+      if (provider === 'gemini') {
+        const base = (state.endpoint || PROVIDER_PRESETS.gemini.endpoint).replace(/\/+$/, '');
+        // 安全強化：透過 Header 傳遞金鑰，避免暴露於 URL Query String
+        const url = `${base}/models/${encodeURIComponent(model)}:generateContent`;
+        const parts = [{ text: `${sys}\n\n${prompt}` }];
+        if (imageBase64) {
+          const rawB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+          parts.push({ inline_data: { mime_type: imageMime || 'image/png', data: rawB64 } });
+        }
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': key
+          },
+          body: JSON.stringify({ contents: [{ parts }] })
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`Gemini API 錯誤 (${res.status}): ${errText.slice(0, 160)}`);
+        }
+        const data = await res.json();
+        const text = data?.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+        return text.trim();
+      }
+
+      if (provider === 'anthropic') {
+        const url = state.endpoint || PROVIDER_PRESETS.anthropic.endpoint;
+        const content = [];
+        if (imageBase64) {
+          const rawB64 = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
+          content.push({
+            type: 'image',
+            source: { type: 'base64', media_type: imageMime || 'image/png', data: rawB64 }
+          });
+        }
+        content.push({ type: 'text', text: prompt });
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-api-key': key,
+            'anthropic-version': '2023-06-01',
+            'anthropic-dangerous-direct-browser-access': 'true'
+          },
+          body: JSON.stringify({ model, max_tokens: 1024, system: sys, messages: [{ role: 'user', content }] })
+        });
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`Anthropic API 錯誤 (${res.status}): ${errText.slice(0, 160)}`);
+        }
+        const data = await res.json();
+        return (data?.content?.[0]?.text || '').trim();
+      }
+
+      const url = state.endpoint || PROVIDER_PRESETS[provider]?.endpoint || PROVIDER_PRESETS.openai.endpoint;
+      const userContent = imageBase64
+        ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: imageBase64 } }]
+        : prompt;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: sys },
+            { role: 'user', content: userContent }
+          ]
+        })
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(`API 錯誤 (${res.status}): ${errText.slice(0, 160)}`);
+      }
+      const data = await res.json();
+      return (data?.choices?.[0]?.message?.content || '').trim();
+    }
+
+    function cleanMarkdownCodeFence(text) {
+      return (text || '')
+        .replace(/^```(?:latex|tex|mathml|xml)?\s*/i, '')
+        .replace(/\s*```$/i, '')
+        .trim();
+    }
+
+    async function analyzeCurrentImage() {
+      if (!state.currentImageBase64) {
+        showToast('請先選擇或貼上公式圖片', 'warning');
+        return;
+      }
+      if (state.currentSampleKey && !state.apiKey.trim()) {
+        loadSampleFormula(state.currentSampleKey, true);
+        showToast('已載入範例公式 LaTeX', 'success');
+        return;
+      }
+
+      const btn = document.getElementById('btnAnalyzeImage');
+      const btnText = document.getElementById('analyzeBtnText');
+      const banner = document.getElementById('ocrStatusBanner');
+      btn.disabled = true;
+      btnText.textContent = 'AI 識別中...';
+      banner.textContent = '正在呼叫視覺模型解析公式...';
+      banner.hidden = false;
+
+      try {
+        const raw = await callAiModel({
+          prompt: 'Extract the mathematical formula in this image into raw LaTeX code without surrounding $ or code fences.',
+          imageBase64: state.currentImageBase64,
+          imageMime: state.currentImageMime
+        });
+        const cleaned = cleanMarkdownCodeFence(raw);
+        if (cleaned) {
+          const ta = document.getElementById('latexInput');
+          pushUndoState(ta.value);
+          ta.value = document.getElementById('chkReplaceOnOcr').checked
+            ? cleaned
+            : (ta.value ? `${ta.value}\n${cleaned}` : cleaned);
+          pushUndoState(ta.value);
+          updateAllOutputs();
+          state.history.unshift({
+            id: 'h_' + Date.now(),
+            title: 'OCR 圖片識別',
+            latex: cleaned,
+            time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          });
+          renderHistoryList();
+          banner.textContent = '識別完成';
+          showToast('公式識別成功', 'success');
+        } else {
+          throw new Error('模型未回傳有效內容');
+        }
+      } catch (err) {
+        banner.textContent = err.message;
+        showToast(err.message, 'error');
+      } finally {
+        btn.disabled = false;
+        btnText.textContent = '開始 AI 圖片公式識別';
+      }
+    }
+
+    function syncApiUiFromState() {
+      document.getElementById('quickProviderSelect').value = state.provider;
+      document.getElementById('modalProviderSelect').value = state.provider;
+
+      const presetModels = PROVIDER_PRESETS[state.provider]?.models || [];
+      const quickModelSel = document.getElementById('quickModelSelect');
+      quickModelSel.innerHTML = '';
+      const modelsToShow = presetModels.includes(state.model) ? presetModels : [state.model, ...presetModels];
+      modelsToShow.forEach(m => {
+        const opt = document.createElement('option');
+        opt.value = m;
+        opt.textContent = m;
+        quickModelSel.appendChild(opt);
+      });
+      quickModelSel.value = state.model;
+
+      document.getElementById('quickApiKeyInput').value = state.apiKey;
+      document.getElementById('modalApiKeyInput').value = state.apiKey;
+      document.getElementById('modalEndpointInput').value = state.endpoint;
+      document.getElementById('modalModelInput').value = state.model;
+      document.getElementById('modalSystemPrompt').value = state.systemPrompt;
+
+      const hasKey = Boolean(state.apiKey && state.apiKey.trim());
+      const statusLabel = document.getElementById('apiStatusLabel');
+      const statusDot = document.getElementById('apiStatusDot');
+      const openBtn = document.getElementById('btnOpenApiModal');
+      if (hasKey) {
+        statusLabel.textContent = `API 已就緒 (${PROVIDER_PRESETS[state.provider]?.name || state.provider})`;
+        statusDot.classList.add('is-ready');
+        openBtn.className = 'btn btn-secondary btn-sm btn-xs';
+      } else {
+        statusLabel.textContent = '設定 API Key';
+        statusDot.classList.remove('is-ready');
+        openBtn.className = 'btn btn-sm btn-xs ls-btn-warning';
+      }
+
+      const check = validateApiKeyFormat(state.apiKey, state.provider);
+      const guardBanner = document.getElementById('apiKeyGuardBanner');
+      if (!check.valid) {
+        document.getElementById('apiKeyGuardText').textContent = check.reason;
+        guardBanner.hidden = false;
+      } else {
+        guardBanner.hidden = true;
+      }
+    }
+
+    function downloadFile(filename, content, mime = 'text/plain;charset=utf-8') {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function exportPreviewAsImage(format = 'png') {
+      const latex = document.getElementById('latexInput').value.trim();
+      if (!latex) {
+        showToast('請先輸入公式', 'warning');
+        return;
+      }
+      const rawMml = isMathMLString(latex) ? latex : extractPureMathMLFromKaTeX(latex);
+      const cleanMml = convertToInDesignMathML(rawMml, true);
+
+      const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260">
+  <rect width="100%" height="100%" fill="#ffffff" rx="12"/>
+  <foreignObject width="100%" height="100%">
+    <div xmlns="http://www.w3.org/1999/xhtml" style="display:flex;align-items:center;justify-content:center;height:100%;font-size:26px;color:#0f172a;font-family:'Cambria Math','Times New Roman',serif;padding:20px;">
+      ${cleanMml}
+    </div>
+  </foreignObject>
+</svg>`;
+      if (format === 'svg') {
+        downloadFile('formula.svg', svgContent, 'image/svg+xml;charset=utf-8');
+        showToast('已下載 formula.svg', 'success');
+        return;
+      }
+      const img = new Image();
+      const svgBlob = new Blob([svgContent], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(svgBlob);
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 960;
+        canvas.height = 260;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+        canvas.toBlob(blob => {
+          if (!blob) return;
+          const pngUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = 'formula.png';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(pngUrl), 1000);
+          showToast('已下載 formula.png', 'success');
+        }, 'image/png');
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        showToast('PNG 匯出失敗，請改用 .SVG', 'error');
+      };
+      img.src = url;
+    }
+
+    function wireTablistKeyboard(tablistEl, getTabs, onActivate) {
+      if (!tablistEl) return;
+      tablistEl.addEventListener('keydown', e => {
+        const tabs = Array.from(getTabs());
+        if (tabs.length === 0) return;
+        const idx = tabs.indexOf(document.activeElement);
+        if (idx === -1) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = tabs.length - 1;
+        if (nextIdx !== -1) {
+          e.preventDefault();
+          const targetTab = tabs[nextIdx];
+          targetTab.focus();
+          onActivate(targetTab);
+        }
+      });
+    }
+
+    function bindDialogLightDismiss(dialogEl) {
+      if (!dialogEl) return;
+      dialogEl.addEventListener('click', e => {
+        if (e.target === dialogEl) dialogEl.close();
+      });
+    }
+
+    function initEvents() {
+      const latexInput = document.getElementById('latexInput');
+      latexInput.addEventListener('input', () => {
+        pushUndoState(latexInput.value);
+        updateAllOutputs();
+      });
+
+      document.getElementById('latexWrapModeSelect').addEventListener('change', updateAllOutputs);
+      document.getElementById('mathmlFormatSelect').addEventListener('change', updateAllOutputs);
+
+      document.getElementById('btnAutoFixBrackets').addEventListener('click', () => {
+        pushUndoState(latexInput.value);
+        latexInput.value = autoFixLatexSymmetry(latexInput.value);
+        pushUndoState(latexInput.value);
+        updateAllOutputs();
+        showToast('已自動補齊閉合語法', 'success');
+      });
+
+      document.getElementById('btnStripDelimiters').addEventListener('click', () => {
+        pushUndoState(latexInput.value);
+        latexInput.value = latexInput.value.trim()
+          .replace(/^\$\$([\s\S]*)\$\$$/, '$1')
+          .replace(/^\\\[([\s\S]*)\\\]$/, '$1')
+          .replace(/^\$([\s\S]*)\$$/, '$1')
+          .replace(/^\\\(([\s\S]*)\\\)$/, '$1')
+          .trim();
+        pushUndoState(latexInput.value);
+        updateAllOutputs();
+      });
+
+      document.getElementById('btnCopyRawLatexQuick').addEventListener('click', e => {
+        copyTextToClipboard(latexInput.value.trim(), 'LaTeX', e.currentTarget);
+      });
+      document.getElementById('btnCopyLatexBox').addEventListener('click', e => {
+        copyTextToClipboard(document.getElementById('outputLatexText').value, 'LaTeX', e.currentTarget);
+      });
+      document.getElementById('btnCopyMathmlBox').addEventListener('click', e => {
+        const modeLabel = document.getElementById('mathmlFormatSelect').selectedOptions[0]?.textContent || 'MathML';
+        copyTextToClipboard(document.getElementById('outputMathmlText').value, modeLabel, e.currentTarget);
+      });
+
+      document.getElementById('btnDownloadTex').addEventListener('click', () => {
+        downloadFile('formula.tex', document.getElementById('outputLatexText').value || '');
+      });
+      document.getElementById('btnDownloadMml').addEventListener('click', () => {
+        downloadFile('formula.mml', document.getElementById('outputMathmlText').value || '', 'application/mathml+xml');
+      });
+
+      document.querySelectorAll('.word-channel-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const ch = btn.dataset.wordChannel;
+          const trimmed = latexInput.value.trim();
+          const rawMml = isMathMLString(trimmed) ? trimmed : extractPureMathMLFromKaTeX(trimmed);
+          if (ch === 'indesign') {
+            copyTextToClipboard(convertToInDesignMathML(rawMml, false), 'InDesign MathML', btn);
+          } else if (ch === 'standard') {
+            copyTextToClipboard(convertToInDesignMathML(rawMml, false), '標準 MathML', btn);
+          } else if (ch === 'mml') {
+            copyTextToClipboard(convertToNamespacedMathML(rawMml), 'mml:MathML', btn);
+          } else if (ch === 'doc-export') {
+            const cleanMml = convertToInDesignMathML(rawMml, true);
+            const htmlDoc = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns="http://www.w3.org/TR/REC-html40"><head><meta charset="utf-8"></head><body>${cleanMml}</body></html>`;
+            downloadFile('formula.doc', htmlDoc, 'application/msword');
+            showToast('已下載 Word 公式檔 (.doc)', 'success');
+          }
+        });
+      });
+
+      const activateMainTab = btn => {
+        const target = btn.dataset.mainTab;
+        document.querySelectorAll('.main-tab-btn').forEach(b => {
+          const active = b.dataset.mainTab === target;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+          b.tabIndex = active ? 0 : -1;
+        });
+        document.querySelectorAll('.main-tab-pane').forEach(pane => {
+          pane.hidden = pane.id !== `tabContent-${target}`;
+        });
+      };
+      document.querySelectorAll('.main-tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => activateMainTab(btn));
+      });
+      wireTablistKeyboard(
+        document.querySelector('[aria-label="輸入工作區模式"]'),
+        () => document.querySelectorAll('.main-tab-btn'),
+        activateMainTab
+      );
+
+      const activateOutTab = btn => {
+        const mode = btn.dataset.outMode;
+        document.querySelectorAll('.out-mode-btn').forEach(b => {
+          const active = b.dataset.outMode === mode;
+          b.className = `out-mode-btn btn ${active ? 'btn-primary' : 'btn-secondary'} btn-sm btn-xs`;
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+          b.tabIndex = active ? 0 : -1;
+        });
+        document.querySelectorAll('.out-pane').forEach(pane => {
+          pane.hidden = pane.id !== `outPane-${mode}`;
+        });
+      };
+      document.querySelectorAll('.out-mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => activateOutTab(btn));
+      });
+      wireTablistKeyboard(
+        document.querySelector('[aria-label="輸出格式模式"]'),
+        () => document.querySelectorAll('.out-mode-btn'),
+        activateOutTab
+      );
+
+      wireTablistKeyboard(
+        document.getElementById('symbolCategoryTabs'),
+        () => document.querySelectorAll('#symbolCategoryTabs [role="tab"]'),
+        btn => btn.click()
+      );
+
+      document.getElementById('btnToggleLayout').addEventListener('click', e => {
+        state.sideBySideLayout = !state.sideBySideLayout;
+        document.getElementById('workspaceGrid').classList.toggle('is-stacked', !state.sideBySideLayout);
+        document.getElementById('layoutLabel').textContent = state.sideBySideLayout ? '左右並排' : '上下堆疊';
+        e.currentTarget.setAttribute('aria-pressed', state.sideBySideLayout ? 'true' : 'false');
+      });
+
+      document.getElementById('previewZoomRange').addEventListener('input', e => {
+        const v = Number(e.target.value) || 100;
+        document.getElementById('previewZoomLabel').textContent = `${v}%`;
+        document.getElementById('katexRenderTarget').style.transform = `scale(${v / 100})`;
+      });
+
+      document.getElementById('editorFontSizeRange').addEventListener('input', e => {
+        latexInput.style.fontSize = `${e.target.value}px`;
+      });
+
+      document.getElementById('envWrapperSelect').addEventListener('change', e => {
+        const env = e.target.value;
+        if (!env) return;
+        wrapSelection(`\\begin{${env}}\n`, `\n\\end{${env}}`);
+        e.target.value = '';
+      });
+      document.getElementById('fontWrapperSelect').addEventListener('change', e => {
+        const fn = e.target.value;
+        if (!fn) return;
+        wrapSelection(`${fn}{`, `}`);
+        e.target.value = '';
+      });
+      document.getElementById('colorWrapperSelect').addEventListener('change', e => {
+        const clr = e.target.value;
+        if (!clr) return;
+        wrapSelection(`\\textcolor{${clr}}{`, `}`);
+        e.target.value = '';
+      });
+
+      document.getElementById('btnUndoLatex').addEventListener('click', () => {
+        if (undoStack.length === 0) return;
+        redoStack.push(latexInput.value);
+        const prev = undoStack.pop();
+        lastRecordedLatex = prev;
+        latexInput.value = prev;
+        updateAllOutputs();
+      });
+      document.getElementById('btnRedoLatex').addEventListener('click', () => {
+        if (redoStack.length === 0) return;
+        undoStack.push(latexInput.value);
+        const next = redoStack.pop();
+        lastRecordedLatex = next;
+        latexInput.value = next;
+        updateAllOutputs();
+      });
+
+      document.getElementById('btnAddFavorite').addEventListener('click', () => {
+        const val = latexInput.value.trim();
+        if (!val) return;
+        state.history.unshift({
+          id: 'fav_' + Date.now(),
+          title: '手動收藏公式',
+          latex: val,
+          time: '收藏'
+        });
+        renderHistoryList();
+        showToast('已加入歷史與收藏', 'success');
+      });
+
+      document.getElementById('btnClearEditor').addEventListener('click', () => {
+        pushUndoState(latexInput.value);
+        latexInput.value = '';
+        pushUndoState('');
+        updateAllOutputs();
+      });
+
+      document.getElementById('btnClearHistory').addEventListener('click', () => {
+        state.history = state.history.filter(h => h.time === '預設');
+        renderHistoryList();
+        showToast('已清空非預設記錄', 'info');
+      });
+
+      const dropZone = document.getElementById('dropZone');
+      const fileInput = document.getElementById('fileInput');
+      dropZone.addEventListener('click', e => {
+        if (e.target.closest('button')) return;
+        fileInput.click();
+      });
+      dropZone.addEventListener('keydown', e => {
+        if (e.target !== dropZone) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          fileInput.click();
+        }
+      });
+      fileInput.addEventListener('change', e => {
+        if (e.target.files && e.target.files[0]) handleImageFile(e.target.files[0]);
+      });
+      dropZone.addEventListener('dragover', e => {
+        e.preventDefault();
+        dropZone.classList.add('dragover');
+      });
+      dropZone.addEventListener('dragleave', () => {
+        dropZone.classList.remove('dragover');
+      });
+      dropZone.addEventListener('drop', e => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        if (e.dataTransfer.files && e.dataTransfer.files[0]) handleImageFile(e.dataTransfer.files[0]);
+      });
+      window.addEventListener('paste', e => {
+        const items = e.clipboardData?.items || [];
+        for (const item of items) {
+          if (item.type.startsWith('image/')) {
+            handleImageFile(item.getAsFile());
+            break;
+          }
+        }
+      });
+
+      document.getElementById('btnEnhanceContrastImg').addEventListener('click', e => {
+        e.stopPropagation();
+        binarizeCurrentImage();
+      });
+      document.getElementById('btnRotateImg').addEventListener('click', e => {
+        e.stopPropagation();
+        state.imageRotation = (state.imageRotation + 90) % 360;
+        document.getElementById('ocrPreviewImg').style.transform = `rotate(${state.imageRotation}deg)`;
+      });
+      document.getElementById('btnInvertImg').addEventListener('click', e => {
+        e.stopPropagation();
+        state.imageInverted = !state.imageInverted;
+        document.getElementById('ocrPreviewImg').style.filter = state.imageInverted ? 'invert(1)' : 'none';
+      });
+      document.getElementById('btnClearImg').addEventListener('click', e => {
+        e.stopPropagation();
+        state.currentImageBase64 = null;
+        state.currentSampleKey = null;
+        document.getElementById('uploadPreviewState').hidden = true;
+        document.getElementById('uploadEmptyState').hidden = false;
+      });
+
+      document.querySelectorAll('.sample-img-btn').forEach(btn => {
+        btn.addEventListener('click', () => loadSampleFormula(btn.dataset.sample, true));
+      });
+      document.getElementById('btnLoadSampleMenu').addEventListener('click', () => {
+        const keys = Object.keys(SAMPLE_FORMULAS);
+        const nextIdx = (keys.indexOf(state.currentSampleKey) + 1) % keys.length;
+        loadSampleFormula(keys[nextIdx], true);
+      });
+
+      document.getElementById('btnAnalyzeImage').addEventListener('click', analyzeCurrentImage);
+
+      document.getElementById('quickProviderSelect').addEventListener('change', e => {
+        state.provider = e.target.value;
+        state.endpoint = PROVIDER_PRESETS[state.provider]?.endpoint || state.endpoint;
+        state.model = PROVIDER_PRESETS[state.provider]?.models?.[0] || state.model;
+        syncApiUiFromState();
+      });
+      document.getElementById('quickModelSelect').addEventListener('change', e => {
+        state.model = e.target.value;
+        syncApiUiFromState();
+      });
+      document.getElementById('quickApiKeyInput').addEventListener('input', e => {
+        state.apiKey = e.target.value;
+        syncApiUiFromState();
+      });
+      document.getElementById('btnSaveQuickKey').addEventListener('click', () => {
+        state.apiKey = document.getElementById('quickApiKeyInput').value.trim();
+        syncApiUiFromState();
+        showToast('API Key 已儲存於目前工作階段', 'success');
+      });
+      document.getElementById('btnPanicWipeKey').addEventListener('click', () => {
+        state.apiKey = '';
+        syncApiUiFromState();
+        showToast('已清除 API Key', 'info');
+      });
+      document.getElementById('btnToggleQuickKeyMask').addEventListener('click', e => {
+        const inp = document.getElementById('quickApiKeyInput');
+        const nextShow = inp.type === 'password';
+        inp.type = nextShow ? 'text' : 'password';
+        e.currentTarget.setAttribute('aria-pressed', nextShow ? 'true' : 'false');
+      });
+      document.getElementById('btnAutoFixApiKeyProvider').addEventListener('click', () => {
+        state.apiKey = state.apiKey.trim();
+        const check = validateApiKeyFormat(state.apiKey, state.provider);
+        if (check.suggestedProvider) {
+          state.provider = check.suggestedProvider;
+          state.endpoint = PROVIDER_PRESETS[state.provider]?.endpoint || state.endpoint;
+          state.model = PROVIDER_PRESETS[state.provider]?.models?.[0] || state.model;
+        }
+        syncApiUiFromState();
+        showToast('已自動修正供應商與金鑰格式', 'success');
+      });
+
+      const apiModal = document.getElementById('apiModal');
+      bindDialogLightDismiss(apiModal);
+      const openApiModal = () => {
+        syncApiUiFromState();
+        if (!apiModal.open) apiModal.showModal();
+      };
+      const closeApiModal = () => {
+        if (apiModal.open) apiModal.close();
+      };
+      document.getElementById('btnOpenApiModal').addEventListener('click', openApiModal);
+      document.getElementById('btnOpenAdvancedApi').addEventListener('click', openApiModal);
+      document.getElementById('btnCloseApiModal').addEventListener('click', closeApiModal);
+      document.getElementById('btnCancelApiModal').addEventListener('click', closeApiModal);
+      document.getElementById('modalProviderSelect').addEventListener('change', e => {
+        const p = e.target.value;
+        document.getElementById('modalEndpointInput').value = PROVIDER_PRESETS[p]?.endpoint || '';
+        document.getElementById('modalModelInput').value = PROVIDER_PRESETS[p]?.models?.[0] || '';
+      });
+      document.querySelectorAll('.modal-model-chip').forEach(chip => {
+        chip.addEventListener('click', () => {
+          document.getElementById('modalModelInput').value = chip.dataset.quickModel;
+        });
+      });
+      document.getElementById('btnToggleModalKeyMask').addEventListener('click', e => {
+        const inp = document.getElementById('modalApiKeyInput');
+        const nextShow = inp.type === 'password';
+        inp.type = nextShow ? 'text' : 'password';
+        e.currentTarget.setAttribute('aria-pressed', nextShow ? 'true' : 'false');
+      });
+      document.getElementById('btnClearSavedKey').addEventListener('click', () => {
+        state.apiKey = '';
+        syncApiUiFromState();
+      });
+      document.getElementById('btnResetPrompt').addEventListener('click', () => {
+        document.getElementById('modalSystemPrompt').value = DEFAULT_SYSTEM_PROMPT;
+      });
+      document.getElementById('btnConfirmApiModal').addEventListener('click', () => {
+        state.provider = document.getElementById('modalProviderSelect').value;
+        state.endpoint = document.getElementById('modalEndpointInput').value.trim();
+        state.model = document.getElementById('modalModelInput').value.trim();
+        state.apiKey = document.getElementById('modalApiKeyInput').value.trim();
+        state.systemPrompt = document.getElementById('modalSystemPrompt').value;
+        syncApiUiFromState();
+        closeApiModal();
+        showToast('連線設定已更新', 'success');
+      });
+      document.getElementById('btnTestApiConnection').addEventListener('click', async () => {
+        state.provider = document.getElementById('modalProviderSelect').value;
+        state.endpoint = document.getElementById('modalEndpointInput').value.trim();
+        state.model = document.getElementById('modalModelInput').value.trim();
+        state.apiKey = document.getElementById('modalApiKeyInput').value.trim();
+        const box = document.getElementById('apiTestResultBox');
+        box.hidden = false;
+        box.className = 'ls-test-result';
+        box.textContent = '正在測試連線...';
+        try {
+          const reply = await callAiModel({ prompt: 'Output ONLY: x^2 + y^2 = r^2' });
+          box.textContent = `連線成功！模型回傳：${reply.slice(0, 60)}`;
+          box.classList.add('is-ok');
+        } catch (err) {
+          box.textContent = err.message;
+          box.classList.add('is-err');
+        }
+      });
+
+      document.querySelectorAll('.ai-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.getElementById('aiPromptInput').value = btn.dataset.aiPrompt;
+        });
+      });
+      document.getElementById('btnAiGenerateFormula').addEventListener('click', async () => {
+        const q = document.getElementById('aiPromptInput').value.trim();
+        if (!q) { showToast('請輸入公式描述', 'warning'); return; }
+        try {
+          const res = await callAiModel({ prompt: `Generate ONLY raw LaTeX formula code for: ${q}` });
+          const cleaned = cleanMarkdownCodeFence(res);
+          if (cleaned) {
+            pushUndoState(latexInput.value);
+            latexInput.value = cleaned;
+            pushUndoState(cleaned);
+            updateAllOutputs();
+            showToast('AI 已生成公式', 'success');
+          }
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      document.getElementById('btnAiCheckSyntax').addEventListener('click', () => {
+        pushUndoState(latexInput.value);
+        latexInput.value = autoFixLatexSymmetry(latexInput.value);
+        pushUndoState(latexInput.value);
+        updateAllOutputs();
+        showToast('已完成 LaTeX 對稱與語法修復', 'success');
+      });
+      document.getElementById('btnAiExplainFormula').addEventListener('click', async () => {
+        const box = document.getElementById('aiExplanationBox');
+        box.hidden = false;
+        if (!state.apiKey.trim()) {
+          box.textContent = `目前公式包含 ${latexInput.value.trim().length} 個字元。設定 API Key 後可由 AI 提供完整物理與數學意義解析。`;
+          return;
+        }
+        box.textContent = 'AI 正在解析公式意義...';
+        try {
+          const res = await callAiModel({ prompt: `請用繁體中文簡潔解釋此數學公式的物理或數學意義：\n${latexInput.value}` });
+          box.textContent = res;
+        } catch (err) {
+          box.textContent = err.message;
+        }
+      });
+
+      const shortcutsModal = document.getElementById('shortcutsModal');
+      bindDialogLightDismiss(shortcutsModal);
+      const openShortcutsModal = () => { if (!shortcutsModal.open) shortcutsModal.showModal(); };
+      const closeShortcutsModal = () => { if (shortcutsModal.open) shortcutsModal.close(); };
+      document.getElementById('btnOpenShortcutsModal').addEventListener('click', openShortcutsModal);
+      document.getElementById('btnCloseShortcutsModal').addEventListener('click', closeShortcutsModal);
+      document.getElementById('btnConfirmShortcutsModal').addEventListener('click', closeShortcutsModal);
+
+      document.getElementById('btnExportSvg').addEventListener('click', () => exportPreviewAsImage('svg'));
+      document.getElementById('btnExportPng').addEventListener('click', () => exportPreviewAsImage('png'));
+
+      window.addEventListener('keydown', e => {
+        if (e.key === '?' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+          e.preventDefault();
+          openShortcutsModal();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          if (state.currentImageBase64) analyzeCurrentImage();
+          else copyTextToClipboard(latexInput.value.trim(), 'LaTeX');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'C' || e.key === 'c')) {
+          e.preventDefault();
+          copyTextToClipboard(document.getElementById('outputLatexText').value || latexInput.value.trim(), 'LaTeX');
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'M' || e.key === 'm')) {
+          e.preventDefault();
+          copyTextToClipboard(document.getElementById('outputMathmlText').value, 'InDesign MathML');
+          return;
+        }
+        if (e.altKey && (e.key === 'l' || e.key === 'L')) {
+          e.preventDefault();
+          document.getElementById('btnToggleLayout')?.click();
+          return;
+        }
+        if (e.altKey && ['1', '2', '3', '4'].includes(e.key)) {
+          e.preventDefault();
+          const tabMap = { '1': 'ocr', '2': 'symbols', '3': 'ai-helper', '4': 'history' };
+          document.querySelector(`[data-main-tab="${tabMap[e.key]}"]`)?.click();
+          return;
+        }
+        if (e.altKey && (e.key === 's' || e.key === 'S')) {
+          e.preventDefault();
+          exportPreviewAsImage('svg');
+          return;
+        }
+        if (e.altKey && (e.key === 'p' || e.key === 'P')) {
+          e.preventDefault();
+          exportPreviewAsImage('png');
+          return;
+        }
+      });
+    }
+
+    renderSymbolPalette();
+    renderHistoryList();
+    syncApiUiFromState();
+    initEvents();
+    loadSampleFormula('gaussian', true);
+  </script>
+  <script src="/static/js/viewport_manager.js"></script>
+  <script src="/static/sidebar.js"></script>
+</body>
+
+</html>

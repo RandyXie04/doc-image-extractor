@@ -60,6 +60,7 @@ const FALLBACK_PLUGINS = [
     { id: 'founder_repair', name: '方正修復', category: 'auxiliary_task', description: '', icon: 'wrench', entry_url: '/static/founder_repair.html', is_enabled: true, order: 10 },
     { id: 'extract_images', name: '圖片提取', category: 'auxiliary_task', description: '', icon: 'image', entry_url: '/static/extract_images.html', is_enabled: true, order: 20 },
     { id: 'formula_extraction', name: '公式提取', category: 'auxiliary_task', description: '', icon: 'formula', entry_url: '/static/formula.html', is_enabled: true, order: 30 },
+    { id: 'latex_studio', name: 'LaTeX 公式工坊', category: 'auxiliary_task', description: '', icon: 'sigma', entry_url: '/static/latex_studio.html', is_enabled: true, order: 130 },
 ];
 
 /** @type {SystemState} */
