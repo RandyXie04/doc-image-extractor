@@ -158,12 +158,18 @@
                     <span>以 AI 模型定位獨立公式並裁切成圖片。輸出：公式圖片 ZIP。</span>
                 </a>
             </li>
+            <li>
+                <a href="/static/latex_studio.html">
+                    <strong>LaTeX 公式工坊</strong>
+                    <span>純前端數學公式編輯、AI 識圖轉 LaTeX、即時預覽與 InDesign / Word MathML 雙向轉換。輸出：TEX、MML、SVG、PNG。</span>
+                </a>
+            </li>
         </ul>
     </div>
     <script src="/static/js/viewport_manager.js"></script>
     <script src="/static/sidebar.js"></script>
     <script>
-        const BUILTIN_AUX_IDS = new Set(['founder_repair', 'extract_images', 'formula_extraction']);
+        const BUILTIN_AUX_IDS = new Set(['founder_repair', 'extract_images', 'formula_extraction', 'latex_studio']);
         const escHtml = (text) => window.toolbox && typeof window.toolbox.escape === 'function'
             ? window.toolbox.escape(text)
             : String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');

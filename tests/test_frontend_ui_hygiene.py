@@ -99,6 +99,7 @@ class TestFrontendUIHygiene(unittest.TestCase):
             "formula.html",
             "founder_repair.html",
             "extract_images.html",
+            "latex_studio.html",
         ):
             html = (STATIC_DIR / page_name).read_text(encoding="utf-8")
             self.assertNotIn('class="page-lead"', html, f"{page_name} still has .page-lead")
@@ -121,6 +122,30 @@ class TestFrontendUIHygiene(unittest.TestCase):
         self.assertIn("openFolder(result.saved_path)", js)
         self.assertNotIn("tb.escape(result.saved_path)", js)
         self.assertNotIn("'已儲存：' + result.saved_path", js)
+
+
+    def test_latex_studio_shell_a11y_and_csp(self) -> None:
+        html = (STATIC_DIR / "latex_studio.html").read_text(encoding="utf-8")
+
+        for required in (
+            '/static/sidebar.css',
+            '/static/toolbox.css',
+            '/static/sidebar.js',
+            '/static/js/viewport_manager.js',
+            "document.documentElement.setAttribute('data-theme',t)",
+            '<header class="page-head',
+            'class="back-link"',
+            '<dialog id="apiModal"',
+            '<dialog id="shortcutsModal"',
+            'role="tablist"',
+            'role="tab"',
+            'role="tabpanel"',
+            "connect-src 'self'",
+        ):
+            self.assertIn(required, html)
+
+        self.assertNotIn("<main", html)
+        self.assertFalse((STATIC_DIR / "LaTex-Live-AI-Studio.html").exists())
 
 
 if __name__ == "__main__":

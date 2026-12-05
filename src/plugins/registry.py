@@ -139,6 +139,20 @@ class TaskPluginRegistry:
             order=120,
         )))
 
+        self.register(BuiltinTaskPlugin(TaskPluginSpec(
+            id="latex_studio",
+            name="LaTeX 公式工坊",
+            category="auxiliary_task",
+            description="純前端數學公式編輯、AI 識圖轉 LaTeX、即時預覽與 InDesign / Word MathML 雙向轉換。",
+            icon="sigma",
+            entry_url="/static/latex_studio.html",
+            api_prefix="",
+            allowed_input_exts=[".png", ".jpg", ".jpeg", ".webp", ".gif"],
+            output_types=["tex", "mml", "svg", "png"],
+            requires_gpu=False,
+            order=130,
+        )))
+
     def register(self, plugin: BaseTaskPlugin) -> None:
         """Registers a new task plugin."""
         self._plugins[plugin.spec.id] = plugin

@@ -158,7 +158,13 @@ class TestSidebarAndDocs(unittest.TestCase):
         self.assertIn("gpu_name", data["hardware"])
         self.assertIn(data["app_mode"]["mode"], ("editor", "dev"))
         plugin_ids = {p["id"] for p in data["plugins"]}
-        self.assertTrue({"ocr_pipeline", "pod_studio", "founder_repair", "extract_images", "formula_extraction"}.issubset(plugin_ids))
+        self.assertTrue({"ocr_pipeline", "pod_studio", "founder_repair", "extract_images", "formula_extraction", "latex_studio"}.issubset(plugin_ids))
+
+        # Verify latex_studio page is served at both /static/ and root-relative /{page}.html
+        for url in ("/static/latex_studio.html", "/latex_studio.html"):
+            resp_page = self.client.get(url, headers=self.auth_headers)
+            self.assertEqual(resp_page.status_code, 200, f"Failed serving {url}")
+            self.assertIn("LaTeX 公式工坊", resp_page.text)
 
         # Non-local LAN IP gets editor mode and editor-safe docs only
         with patch("src.web.routers.system_router.is_local_dev_request", return_value=False):
