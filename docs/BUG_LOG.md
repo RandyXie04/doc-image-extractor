@@ -766,3 +766,38 @@ No new design decision is required.
 - `src/web/routers/pod_router.py`：於 `pod_1_extract_raw`、`pod_2_compile_blueprint`、`pod_vlm_continuation` 轉拋 500 前加入 `logger.exception(...)`。
 - `tests/test_pod_xml_sanitization.py`：新增 4 項定向單元測試驗證 `\x07`/`\x00`/`\x7f`/`\ufffe` 等字元在各寫入路徑皆不崩潰。
 - 驗證：`tests/test_pod_xml_sanitization.py` 與關聯 POD 測試 `51 passed, 2 skipped`；`pyright` 嚴格閘門 `0 errors`；`compileall` 與 `generate_ts_contracts.py --check` 通過；全套非 `heavy` 回歸測試僅 1 項無關本機模型雜湊預存失敗（`test_version_json_hash_matches_local_pdf_extract_mfd_onnx`）。
+
+---
+
+## BUG-019 — 原生另存新檔視窗閃一下即縮至瀏覽器後方（按鈕卡在「選擇儲存位置…」）
+
+### Bug Description
+
+本機伺服器所有模組（公式提取、全自動整稿 / OCR 管線、POD 整稿工作區等）任務處理完成後，點擊「另存新檔」按鈕時，原生 Windows 另存新檔視窗會跳出瞬間即縮到瀏覽器視窗後方，同時網頁按鈕停留在「選擇儲存位置…」（因 `filedialog.asksaveasfilename` 仍在阻塞等待使用者操作）。
+
+### Status
+
+CLOSED
+
+### Root Cause
+
+`src/scripts/native_dialog.py` 於 `BUG-002`（`5372f23`）修復永久置頂問題時，在呼叫 `filedialog.asksaveasfilename(parent=root, ...)` **之前**就對已隱藏的 `tk.Tk()` 視窗執行 `root.update()`、`root.attributes('-topmost', False)` 與 `root.focus_force()`。由於 `native_dialog.py` 是由 FastAPI（`src/web/routers/tools_router.py`）於背景子行程啟動，未持有 Windows 前景鎖定權限；在 `owner` 已提前解除 `-topmost` 的狀態下建立原生 `#32770` 對話框，Windows 焦點保護機制會立即將對話框壓回作用中的瀏覽器視窗後方。
+
+### Decision Gate
+
+No new design decision is required.
+維持既有 `/api/native_save_file` CLI/JSON 契約與 `BUG-002` 動態 Z-order 層疊原則（對話框顯示於前台但不鎖定 `WS_EX_TOPMOST`）。
+
+### Resolution
+
+- `src/scripts/native_dialog.py`：
+  - 移除呼叫 `asksaveasfilename` 前的 `root.lift()`、`root.update()`、提前解除 `-topmost` 與 `root.focus_force()`，改以 `root.attributes('-topmost', True)` 搭配 `root.update_idletasks()` 維持臨時擁有者置頂直到對話框產生。
+  - 新增 Win32 Z-order 前景監看與釋放邏輯（`_get_win32_apis`、`_get_root_top_hwnd`、`_find_visible_dialog_hwnd`、`_promote_dialog_window`、`_start_dialog_foreground_watcher`，僅於 `os.name == "nt"` 啟用，所有 `ctypes.windll` 函式均設定 64 位元安全之 `argtypes`/`restype`）：
+    - 偵測到所屬行程的可見 `#32770` 原生對話框後，**先**對 `owner_hwnd` 呼叫 `SetWindowPos(..., HWND_NOTOPMOST, ...)` 解除擁有者繼承之置頂鎖定，再對對話框執行 `HWND_TOPMOST` -> `HWND_NOTOPMOST`、`AttachThreadInput`、`BringWindowToTop`、`SetForegroundWindow`（並於 `finally` 確保解除執行緒輸入附掛），使視窗穩定浮現於瀏覽器前方同時可自由切換至其他視窗。
+    - `finally` 區塊透過 `stop_event.set()` 與短暫 `join(timeout=0.2)` 乾淨結束監看執行緒。
+- `tests/test_native_dialog.py`：新增 5 項單元測試覆蓋 `_promote_dialog_window` Win32 呼叫順序（先清 `owner_hwnd` 再釋放對話框置頂）、異常時之 `AttachThreadInput` 平衡清理、`main()` 成功/取消路徑與 CLI 參數驗證。
+- 驗證：
+  - `python -m pytest tests/test_native_dialog.py tests/test_wave1_architecture_fixes.py tests/test_pod_gatekeeper_and_validator.py -v`：`26 passed`。
+  - `python -m pyright src/scripts/native_dialog.py tests/test_native_dialog.py` 與嚴格 CI `pyright` 閘門：皆 `0 errors, 0 warnings, 0 informations`。
+  - `python -m compileall -q -f src main.py config tests` 與 `python src/scripts/generate_ts_contracts.py --check`：通過。
+  - 全套非 `heavy` 回歸測試：`753 passed, 17 skipped, 83 deselected`（`ruff` 本機未安裝，已記錄）。
