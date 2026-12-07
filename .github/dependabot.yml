@@ -9,6 +9,27 @@ updates:
       python-dependencies:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "surya-ocr"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "transformers"
+        versions: [">= 4.50.0"]
+      - dependency-name: "huggingface-hub"
+        versions: [">= 1.0.0"]
+      - dependency-name: "huggingface_hub"
+        versions: [">= 1.0.0"]
+      - dependency-name: "pillow"
+        versions: [">= 11.0.0"]
+      - dependency-name: "opencv-python"
+        versions: [">= 5.0.0"]
+      - dependency-name: "opencv-python-headless"
+        versions: [">= 5.0.0"]
+      - dependency-name: "torch"
+        versions: [">= 2.8.0"]
+      - dependency-name: "pymupdf"
+        versions: [">= 2.0.0"]
+      - dependency-name: "numpy"
+        versions: [">= 2.4.0"]
 
   - package-ecosystem: "npm"
     directory: "/frontend"

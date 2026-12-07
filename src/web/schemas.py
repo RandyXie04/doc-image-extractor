@@ -346,6 +346,37 @@ class HardwareTelemetryResponse(StrictApiSchema):
     app_mode: str = "editor"
 
 
+class OcrColdStartMetricItem(StrictApiSchema):
+    recorded_at: float
+    engine: str = "auto"
+    device: str = "cpu"
+    pages: int = Field(default=0, ge=0)
+    t_spawn_s: float = 0.0
+    t_import_s: float = 0.0
+    t_cuda_s: float = 0.0
+    t_load_layout_s: float = 0.0
+    t_load_det_s: float = 0.0
+    t_load_rec_s: float = 0.0
+    t_warm_layout_s: float = 0.0
+    t_warm_det_s: float = 0.0
+    t_warm_rec_s: float = 0.0
+    t_infer_layout_s: float = 0.0
+    t_infer_det_s: float = 0.0
+    t_infer_rec_s: float = 0.0
+    t_post_s: float = 0.0
+    t_docx_s: float = 0.0
+    t_fixed_s: float = 0.0
+    t_total_s: float = 0.0
+    r_fixed_ratio: float = 0.0
+    peak_reserved_vram_mb: float = 0.0
+
+
+class OcrColdStartMetricsResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    count: int = Field(default=0, ge=0)
+    items: List[OcrColdStartMetricItem] = Field(default_factory=list)
+
+
 # ---------------------------------------------------------------------------
 # Pluggable Specialized Task Engine Contracts
 # ---------------------------------------------------------------------------
