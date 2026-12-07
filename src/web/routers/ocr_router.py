@@ -10,6 +10,7 @@ and Word/Markdown output generation under the global GPU concurrency lock.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json as _json
 import logging
 import os
@@ -242,6 +243,72 @@ def _emit_font_suggest_diag(log_line: str) -> None:
 
 # Shared in-memory OCR progress tracking for backward-compatible polling
 ocr_progress_dict: Dict[str, Dict[str, Any]] = {}
+
+# Zero-Log in-memory cold-start & stage telemetry ring buffer (numeric/enum only; never filenames or text)
+ocr_cold_start_metrics: deque[Dict[str, Any]] = deque(maxlen=20)
+
+_METRIC_FLOAT_FIELDS = (
+    "t_spawn_s",
+    "t_import_s",
+    "t_cuda_s",
+    "t_load_layout_s",
+    "t_load_det_s",
+    "t_load_rec_s",
+    "t_warm_layout_s",
+    "t_warm_det_s",
+    "t_warm_rec_s",
+    "t_infer_layout_s",
+    "t_infer_det_s",
+    "t_infer_rec_s",
+    "t_post_s",
+    "t_docx_s",
+    "t_total_s",
+    "peak_reserved_vram_mb",
+)
+
+
+def finalize_ocr_cold_start_metric(raw: Dict[str, Any]) -> Dict[str, Any]:
+    """Sanitize and finalize a Zero-Log cold-start metric record (no filenames/paths/content)."""
+    raw_engine = str(raw.get("engine") or "auto").strip().lower()
+    engine = raw_engine if raw_engine in ("auto", "pymupdf", "suryaocr") else "auto"
+
+    raw_device = str(raw.get("device") or "cpu").strip().lower()
+    device = raw_device if raw_device in ("cuda", "cpu") else "cpu"
+
+    try:
+        pages = max(0, int(raw.get("pages", 0)))
+    except (TypeError, ValueError):
+        pages = 0
+
+    cleaned: Dict[str, Any] = {
+        "recorded_at": round(time.time(), 3),
+        "engine": engine,
+        "device": device,
+        "pages": pages,
+    }
+    for key in _METRIC_FLOAT_FIELDS:
+        try:
+            cleaned[key] = max(0.0, round(float(raw.get(key, 0.0)), 4))
+        except (TypeError, ValueError):
+            cleaned[key] = 0.0
+
+    t_fixed = round(
+        cleaned["t_spawn_s"]
+        + cleaned["t_import_s"]
+        + cleaned["t_cuda_s"]
+        + cleaned["t_load_layout_s"]
+        + cleaned["t_load_det_s"]
+        + cleaned["t_load_rec_s"]
+        + cleaned["t_warm_layout_s"]
+        + cleaned["t_warm_det_s"]
+        + cleaned["t_warm_rec_s"]
+        + cleaned["t_docx_s"],
+        4,
+    )
+    t_total = cleaned["t_total_s"]
+    cleaned["t_fixed_s"] = t_fixed
+    cleaned["r_fixed_ratio"] = round(min(1.0, t_fixed / t_total), 4) if t_total > 0.0 else 0.0
+    return cleaned
 
 
 def is_meaningful_progress_line(line: str) -> bool:
@@ -515,8 +582,6 @@ async def upload_and_run_ocr(
         ai_kaiti_on: bool,
         ai_kaiti_thresh: float,
     ):
-        from collections import deque
-
         style_map_file_path: Path | None = None
         try:
             curr_rec = queue.get_task(tid)
@@ -591,120 +656,163 @@ async def upload_and_run_ocr(
                 if ai_kaiti_on:
                     cmd.extend(["--ai_kaiti", "--ai_kaiti_threshold", str(ai_kaiti_thresh)])
 
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    cwd=str(PATHS.root),
-                )
-                queue.register_runtime_handles(tid, proc=proc)
+                run_metrics: Dict[str, Any] = {"engine": eng}
+                t_run_start = time.perf_counter()
+                t_spawn_start = t_run_start
+                first_stdout_seen = False
 
-                recent_error_lines: deque[str] = deque(maxlen=10)
-                if proc.stdout is not None:
-                    async for raw_line in proc.stdout:
-                        try:
-                            line = raw_line.decode("utf-8", errors="replace").strip()
-                        except Exception:
-                            line = ""
-                        if line:
-                            if line.startswith("{") and "progress" in line:
-                                try:
-                                    data = _json.loads(line)
-                                    prog = int(data.get("progress", ocr_progress_dict[stem]["progress"]))
-                                    msg = data.get("message", line)
-                                    ocr_progress_dict[stem]["progress"] = prog
-                                    ocr_progress_dict[stem]["message"] = msg
-                                    queue.update_task(tid, progress=prog, message=msg)
-                                    if any(k in msg for k in ("[ERROR]", "[FATAL]", "失敗", "失败", "Exception", "Error")):
-                                        recent_error_lines.append(msg[:200])
-                                except Exception:
-                                    pass
-                            elif is_meaningful_progress_line(line):
-                                short_msg = line[:120]
-                                ocr_progress_dict[stem]["message"] = short_msg
-                                queue.update_task(tid, message=short_msg)
-                                if any(k in line for k in ("[ERROR]", "[FATAL]", "失敗", "失败", "Exception", "Error")):
-                                    recent_error_lines.append(line[:200])
-                            elif not line.startswith(("UserWarning:", "FutureWarning:", "DeprecationWarning:", "RuntimeWarning:", "warnings.warn(")):
-                                if any(k in line for k in ("Error", "Exception", "[ERROR]", "[FATAL]", "失敗", "失败")):
-                                    recent_error_lines.append(line[:200])
-
-                await proc.wait()
-
-                curr_rec = queue.get_task(tid)
-                if curr_rec and curr_rec.status == TaskStatus.CANCELLED.value:
-                    ocr_progress_dict[stem]["status"] = "cancelled"
-                    ocr_progress_dict[stem]["message"] = "任務已由使用者取消"
-                    return
-
-                if proc.returncode != 0:
-                    last_msg = ocr_progress_dict[stem].get("message", "")
-                    err_summary = recent_error_lines[-1] if recent_error_lines else last_msg
-                    fail_msg = f"轉檔程序執行失敗 (代碼: {proc.returncode})"
-                    if err_summary and not err_summary.startswith("{") and "轉檔程序執行失敗" not in err_summary:
-                        fail_msg = f"{fail_msg}: {err_summary}"
-                    ocr_progress_dict[stem]["status"] = "failed"
-                    ocr_progress_dict[stem]["message"] = fail_msg
-                    queue.update_task(
-                        tid,
-                        status=TaskStatus.FAILED.value,
-                        message=fail_msg,
-                        error=f"Process exited with {proc.returncode}: {err_summary}",
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        *cmd,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.STDOUT,
+                        cwd=str(PATHS.root),
                     )
-                    return
+                    queue.register_runtime_handles(tid, proc=proc)
 
-                if not md_file.exists():
-                    fail_msg = "轉檔程序異常結束：未生成 Markdown 輸出檔案"
-                    ocr_progress_dict[stem]["status"] = "failed"
-                    ocr_progress_dict[stem]["message"] = fail_msg
-                    queue.update_task(tid, status=TaskStatus.FAILED.value, message=fail_msg, error=fail_msg)
-                    return
+                    recent_error_lines: deque[str] = deque(maxlen=10)
+                    if proc.stdout is not None:
+                        async for raw_line in proc.stdout:
+                            if not first_stdout_seen:
+                                run_metrics["t_spawn_s"] = round(time.perf_counter() - t_spawn_start, 4)
+                                first_stdout_seen = True
+                            try:
+                                line = raw_line.decode("utf-8", errors="replace").strip()
+                            except Exception:
+                                line = ""
+                            if line:
+                                if line.startswith("{") and '"metric"' in line:
+                                    try:
+                                        metric_payload = _json.loads(line).get("metric")
+                                    except Exception:
+                                        metric_payload = None
+                                    if isinstance(metric_payload, dict):
+                                        for m_key, m_val in metric_payload.items():
+                                            if m_key in ("engine", "device") and isinstance(m_val, str):
+                                                run_metrics[m_key] = m_val
+                                            elif m_key == "pages":
+                                                try:
+                                                    run_metrics["pages"] = max(0, int(m_val))
+                                                except (TypeError, ValueError):
+                                                    pass
+                                            elif m_key.startswith("t_") and m_key.endswith("_s"):
+                                                try:
+                                                    run_metrics[m_key] = max(0.0, float(m_val))
+                                                except (TypeError, ValueError):
+                                                    pass
+                                            elif m_key.startswith("vram_") and m_key.endswith("_res_mb"):
+                                                try:
+                                                    run_metrics["peak_reserved_vram_mb"] = max(
+                                                        float(run_metrics.get("peak_reserved_vram_mb", 0.0)),
+                                                        float(m_val),
+                                                    )
+                                                except (TypeError, ValueError):
+                                                    pass
+                                    continue
+                                if line.startswith("{") and "progress" in line:
+                                    try:
+                                        data = _json.loads(line)
+                                        prog = int(data.get("progress", ocr_progress_dict[stem]["progress"]))
+                                        msg = data.get("message", line)
+                                        ocr_progress_dict[stem]["progress"] = prog
+                                        ocr_progress_dict[stem]["message"] = msg
+                                        queue.update_task(tid, progress=prog, message=msg)
+                                        if any(k in msg for k in ("[ERROR]", "[FATAL]", "失敗", "失败", "Exception", "Error")):
+                                            recent_error_lines.append(msg[:200])
+                                    except Exception:
+                                        pass
+                                elif is_meaningful_progress_line(line):
+                                    short_msg = line[:120]
+                                    ocr_progress_dict[stem]["message"] = short_msg
+                                    queue.update_task(tid, message=short_msg)
+                                    if any(k in line for k in ("[ERROR]", "[FATAL]", "失敗", "失败", "Exception", "Error")):
+                                        recent_error_lines.append(line[:200])
+                                elif not line.startswith(("UserWarning:", "FutureWarning:", "DeprecationWarning:", "RuntimeWarning:", "warnings.warn(")):
+                                    if any(k in line for k in ("Error", "Exception", "[ERROR]", "[FATAL]", "失敗", "失败")):
+                                        recent_error_lines.append(line[:200])
 
-                docx_msg = "正在套用樣式並產生 Word (.docx) 文件..."
-                ocr_progress_dict[stem]["progress"] = 92
-                ocr_progress_dict[stem]["message"] = docx_msg
-                queue.update_task(tid, progress=92, message=docx_msg)
+                    await proc.wait()
 
-                md_cmd = [
-                    sys.executable,
-                    "-m",
-                    "src.scripts.md_to_docx",
-                    "--files",
-                    str(md_file),
-                    "--skip-text-postprocess",
-                    "--style-mapping-file",
-                    str(style_map_file_path),
-                ]
-                if repeat_tbl_hdr:
-                    md_cmd.append("--repeat-table-header")
+                    curr_rec = queue.get_task(tid)
+                    if curr_rec and curr_rec.status == TaskStatus.CANCELLED.value:
+                        ocr_progress_dict[stem]["status"] = "cancelled"
+                        ocr_progress_dict[stem]["message"] = "任務已由使用者取消"
+                        return
 
-                md_proc = await asyncio.create_subprocess_exec(
-                    *md_cmd,
-                    cwd=str(PATHS.root),
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-                queue.register_runtime_handles(tid, proc=md_proc)
-                _, md_err = await md_proc.communicate()
+                    if proc.returncode != 0:
+                        last_msg = ocr_progress_dict[stem].get("message", "")
+                        err_summary = recent_error_lines[-1] if recent_error_lines else last_msg
+                        fail_msg = f"轉檔程序執行失敗 (代碼: {proc.returncode})"
+                        if err_summary and not err_summary.startswith("{") and "轉檔程序執行失敗" not in err_summary:
+                            fail_msg = f"{fail_msg}: {err_summary}"
+                        ocr_progress_dict[stem]["status"] = "failed"
+                        ocr_progress_dict[stem]["message"] = fail_msg
+                        queue.update_task(
+                            tid,
+                            status=TaskStatus.FAILED.value,
+                            message=fail_msg,
+                            error=f"Process exited with {proc.returncode}: {err_summary}",
+                        )
+                        return
 
-                curr_rec = queue.get_task(tid)
-                if curr_rec and curr_rec.status == TaskStatus.CANCELLED.value:
-                    ocr_progress_dict[stem]["status"] = "cancelled"
-                    ocr_progress_dict[stem]["message"] = "任務已由使用者取消"
-                    return
+                    if not md_file.exists():
+                        fail_msg = "轉檔程序異常結束：未生成 Markdown 輸出檔案"
+                        ocr_progress_dict[stem]["status"] = "failed"
+                        ocr_progress_dict[stem]["message"] = fail_msg
+                        queue.update_task(tid, status=TaskStatus.FAILED.value, message=fail_msg, error=fail_msg)
+                        return
 
-                if md_proc.returncode != 0 or not docx_file.exists():
-                    err_detail = md_err.decode(errors="replace").strip() if md_err else ""
-                    fail_msg = f"Word (.docx) 文件產生失敗: {err_detail[:150]}" if err_detail else "Word (.docx) 文件產生失敗"
-                    ocr_progress_dict[stem]["status"] = "failed"
-                    ocr_progress_dict[stem]["message"] = fail_msg
-                    queue.update_task(tid, status=TaskStatus.FAILED.value, message=fail_msg, error=fail_msg)
-                    return
+                    docx_msg = "正在套用樣式並產生 Word (.docx) 文件..."
+                    ocr_progress_dict[stem]["progress"] = 92
+                    ocr_progress_dict[stem]["message"] = docx_msg
+                    queue.update_task(tid, progress=92, message=docx_msg)
 
-                ocr_progress_dict[stem]["progress"] = 100
-                ocr_progress_dict[stem]["message"] = "轉檔完成！"
-                ocr_progress_dict[stem]["status"] = "completed"
-                queue.update_task(tid, status=TaskStatus.COMPLETED.value, progress=100, message="轉檔完成！")
+                    md_cmd = [
+                        sys.executable,
+                        "-m",
+                        "src.scripts.md_to_docx",
+                        "--files",
+                        str(md_file),
+                        "--skip-text-postprocess",
+                        "--style-mapping-file",
+                        str(style_map_file_path),
+                    ]
+                    if repeat_tbl_hdr:
+                        md_cmd.append("--repeat-table-header")
+
+                    t_docx_start = time.perf_counter()
+                    md_proc = await asyncio.create_subprocess_exec(
+                        *md_cmd,
+                        cwd=str(PATHS.root),
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    queue.register_runtime_handles(tid, proc=md_proc)
+                    _, md_err = await md_proc.communicate()
+                    run_metrics["t_docx_s"] = round(time.perf_counter() - t_docx_start, 4)
+
+                    curr_rec = queue.get_task(tid)
+                    if curr_rec and curr_rec.status == TaskStatus.CANCELLED.value:
+                        ocr_progress_dict[stem]["status"] = "cancelled"
+                        ocr_progress_dict[stem]["message"] = "任務已由使用者取消"
+                        return
+
+                    if md_proc.returncode != 0 or not docx_file.exists():
+                        err_detail = md_err.decode(errors="replace").strip() if md_err else ""
+                        fail_msg = f"Word (.docx) 文件產生失敗: {err_detail[:150]}" if err_detail else "Word (.docx) 文件產生失敗"
+                        ocr_progress_dict[stem]["status"] = "failed"
+                        ocr_progress_dict[stem]["message"] = fail_msg
+                        queue.update_task(tid, status=TaskStatus.FAILED.value, message=fail_msg, error=fail_msg)
+                        return
+
+                    ocr_progress_dict[stem]["progress"] = 100
+                    ocr_progress_dict[stem]["message"] = "轉檔完成！"
+                    ocr_progress_dict[stem]["status"] = "completed"
+                    queue.update_task(tid, status=TaskStatus.COMPLETED.value, progress=100, message="轉檔完成！")
+                finally:
+                    if first_stdout_seen:
+                        run_metrics["t_total_s"] = round(time.perf_counter() - t_run_start, 4)
+                        ocr_cold_start_metrics.append(finalize_ocr_cold_start_metric(run_metrics))
         except asyncio.CancelledError:
             ocr_progress_dict[stem]["status"] = "cancelled"
             ocr_progress_dict[stem]["message"] = "任務已由使用者取消"

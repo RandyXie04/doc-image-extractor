@@ -48,6 +48,8 @@ try:
         UpdateCheckResponse,
         PodHandoffResponse,
         HardwareTelemetryResponse,
+        OcrColdStartMetricItem,
+        OcrColdStartMetricsResponse,
         TaskPluginSpecItem,
         TaskPluginListResponse,
     )
@@ -96,6 +98,8 @@ except ImportError:
         UpdateCheckResponse,
         PodHandoffResponse,
         HardwareTelemetryResponse,
+        OcrColdStartMetricItem,
+        OcrColdStartMetricsResponse,
         TaskPluginSpecItem,
         TaskPluginListResponse,
     )
@@ -141,6 +145,8 @@ EXPORTED_MODELS: List[Type[BaseModel]] = [
     UpdateCheckResponse,
     PodHandoffResponse,
     HardwareTelemetryResponse,
+    OcrColdStartMetricItem,
+    OcrColdStartMetricsResponse,
     TaskPluginSpecItem,
     TaskPluginListResponse,
     ParagraphLayoutContract,

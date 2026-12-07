@@ -2,6 +2,7 @@ import sys
 import argparse
 import os
 import json
+import time
 from pathlib import Path
 from typing import Optional
 import fitz
@@ -190,6 +191,10 @@ def main(argv: Optional[list[str]] = None):
             engine_choice = "suryaocr"
     sys.stdout.flush()
 
+    print(json.dumps({"metric": {"stage": "dispatcher", "engine": engine_choice}}))
+    sys.stdout.flush()
+    t_dispatch_start = time.perf_counter()
+
     if engine_choice == "pymupdf":
         template_style_names = (
             _load_template_style_names(args.template_path)
@@ -250,7 +255,7 @@ def main(argv: Optional[list[str]] = None):
                 for line in (proc.stdout or []):
                     line = line.strip()
                     if line:
-                        if line.startswith("{") and "progress" in line:
+                        if line.startswith("{") and ("progress" in line or "metric" in line):
                             print(line)
                         else:
                             progress_val = 50
@@ -282,6 +287,9 @@ def main(argv: Optional[list[str]] = None):
 
         if not os.path.exists(target_out):
             raise RuntimeError(f"Surya OCR 執行未生成預期之輸出檔案: {target_out}")
+
+    print(json.dumps({"metric": {"stage": "dispatcher_done", "engine": engine_choice, "t_dispatch_s": round(time.perf_counter() - t_dispatch_start, 4)}}))
+    sys.stdout.flush()
 
 if __name__ == "__main__":
     main()

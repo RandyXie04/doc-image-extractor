@@ -34,6 +34,8 @@ from src.web.schemas import (
     FounderRepairResponse,
     HardwareStatusResponse,
     HardwareTelemetryResponse,
+    OcrColdStartMetricItem,
+    OcrColdStartMetricsResponse,
     SystemBootstrapResponse,
     SystemConfigResponse,
     SystemVersionResponse,
@@ -262,6 +264,17 @@ async def get_dev_telemetry() -> HardwareTelemetryResponse:
         gpu_locked=_GPU_SEMAPHORE.locked(),
         app_mode=CFG.app_mode,
     )
+
+
+@router.get("/api/dev/ocr_metrics", response_model=OcrColdStartMetricsResponse)
+async def get_dev_ocr_metrics(request: Request) -> OcrColdStartMetricsResponse:
+    """工程師模式冷啟動與階段耗時遙測（僅保留純數值於記憶體，無檔名或內容）"""
+    if not is_local_dev_request(request):
+        raise HTTPException(status_code=403, detail="安全限制：工程師遙測僅允許於開發本機存取")
+    from src.web.routers.ocr_router import ocr_cold_start_metrics
+
+    items = [OcrColdStartMetricItem(**item) for item in list(ocr_cold_start_metrics)]
+    return OcrColdStartMetricsResponse(status="success", count=len(items), items=items)
 
 
 @router.post("/api/founder/repair", response_model=FounderRepairResponse)

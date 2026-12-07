@@ -299,6 +299,37 @@ export interface HardwareTelemetryResponse {
   readonly app_mode: string;
 }
 
+export interface OcrColdStartMetricItem {
+  readonly recorded_at: number;
+  readonly engine: string;
+  readonly device: string;
+  readonly pages: number;
+  readonly t_spawn_s: number;
+  readonly t_import_s: number;
+  readonly t_cuda_s: number;
+  readonly t_load_layout_s: number;
+  readonly t_load_det_s: number;
+  readonly t_load_rec_s: number;
+  readonly t_warm_layout_s: number;
+  readonly t_warm_det_s: number;
+  readonly t_warm_rec_s: number;
+  readonly t_infer_layout_s: number;
+  readonly t_infer_det_s: number;
+  readonly t_infer_rec_s: number;
+  readonly t_post_s: number;
+  readonly t_docx_s: number;
+  readonly t_fixed_s: number;
+  readonly t_total_s: number;
+  readonly r_fixed_ratio: number;
+  readonly peak_reserved_vram_mb: number;
+}
+
+export interface OcrColdStartMetricsResponse {
+  readonly status: "success";
+  readonly count: number;
+  readonly items?: OcrColdStartMetricItem[];
+}
+
 export interface TaskPluginSpecItem {
   readonly id: string;
   readonly name: string;

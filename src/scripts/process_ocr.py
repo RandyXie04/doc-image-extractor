@@ -8,6 +8,7 @@ import sys
 import re
 import datetime
 import json
+import time
 from functools import lru_cache
 import unicodedata
 from typing import TYPE_CHECKING, Any
@@ -38,11 +39,43 @@ _rec_batch: int = 2
 _det_batch: int = 2
 _layout_batch: int = 2
 _ACCELERATOR_CONFIGURED = False
+_t_cuda_init_s: float = 0.0
+_t_surya_import_s: float = 0.0
+
+
+def _safe_cuda_sync() -> None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+    except Exception:
+        pass
+
+
+def _vram_snapshot_mb() -> tuple[float, float]:
+    if _device != "cuda":
+        return 0.0, 0.0
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return 0.0, 0.0
+        alloc_mb = round(float(torch.cuda.memory_allocated()) / (1024.0 * 1024.0), 2)
+        res_mb = round(float(torch.cuda.memory_reserved()) / (1024.0 * 1024.0), 2)
+        return alloc_mb, res_mb
+    except Exception:
+        return 0.0, 0.0
+
+
+def _emit_metric(**fields: float | int | str) -> None:
+    print(json.dumps({"metric": fields}, ensure_ascii=False))
+    sys.stdout.flush()
+
 
 def _ensure_accelerator_configured() -> tuple[str, int, int]:
-    global _device, _rec_batch, _det_batch, _layout_batch, _ACCELERATOR_CONFIGURED
+    global _device, _rec_batch, _det_batch, _layout_batch, _ACCELERATOR_CONFIGURED, _t_cuda_init_s
     if _ACCELERATOR_CONFIGURED:
         return _device, _rec_batch, _det_batch
+    t_cuda_start = time.perf_counter()
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "max_split_size_mb:128")
     try:
         from src.scripts.hardware_probe import get_ocr_accelerator_config
@@ -78,6 +111,9 @@ def _ensure_accelerator_configured() -> tuple[str, int, int]:
     os.environ["RECOGNITION_BATCH_SIZE"] = str(_rec_batch)
     os.environ["DETECTOR_BATCH_SIZE"] = str(_det_batch)
     os.environ["LAYOUT_BATCH_SIZE"] = str(_layout_batch)
+    if _device == "cuda":
+        _safe_cuda_sync()
+    _t_cuda_init_s = round(time.perf_counter() - t_cuda_start, 4)
     _ACCELERATOR_CONFIGURED = True
     return _device, _rec_batch, _det_batch
 
@@ -519,11 +555,12 @@ if TYPE_CHECKING:
 def _ensure_surya_loaded() -> bool:
     global batch_layout_detection, batch_text_detection, load_rec_model, load_rec_processor
     global load_layout_model, load_layout_processor, load_det_model, load_det_processor
-    global settings, SURYA_AVAILABLE
+    global settings, SURYA_AVAILABLE, _t_surya_import_s
     if globals().get("SURYA_AVAILABLE") is not None:
         return globals()["SURYA_AVAILABLE"]
 
     _ensure_accelerator_configured()
+    t_import_start = time.perf_counter()
     try:
         from surya.layout import batch_layout_detection
         from surya.model.recognition.model import load_model as load_rec_model
@@ -553,7 +590,9 @@ def _ensure_surya_loaded() -> bool:
             globals()["load_det_model"] = None
             globals()["load_det_processor"] = None
         globals()["SURYA_AVAILABLE"] = True
+        _t_surya_import_s = round(time.perf_counter() - t_import_start, 4)
     except Exception as e:
+        _t_surya_import_s = round(time.perf_counter() - t_import_start, 4)
         import traceback
         traceback.print_exc()
         print(f"Surya OCR (<0.7.0) not installed yet. Error: {e}")
@@ -2368,8 +2407,14 @@ def _run_phase_a_layout_det_macro_batch(
 
     # ── Stage 1: Layout Detection Only (load -> infer -> release) ──
     layout_ckpt = surya_settings.LAYOUT_MODEL_CHECKPOINT if surya_settings is not None else None
+    _safe_cuda_sync()
+    t_load_layout_start = time.perf_counter()
     layout_model = _call_surya_loader(load_layout_model, layout_ckpt, dev, dtype)
     layout_processor = load_layout_processor()
+    _safe_cuda_sync()
+    t_load_layout_s = round(time.perf_counter() - t_load_layout_start, 4)
+    vram_layout_alloc_mb, vram_layout_res_mb = _vram_snapshot_mb()
+    chunk_times_layout: list[float] = []
     stage1_layouts: dict[int, tuple[float, float, list[dict[str, Any]]]] = {}
 
     try:
@@ -2387,9 +2432,13 @@ def _run_phase_a_layout_det_macro_batch(
                 print(json.dumps({"progress": pct, "message": f"[INFO] [Phase A-1: 版面區塊偵測] 正在處理第 {chunk_start + 1}~{chunk_end} 頁 (共 {total_pages} 頁)..."}))
                 sys.stdout.flush()
 
+                _safe_cuda_sync()
+                t_chunk_layout = time.perf_counter()
                 chunk_layouts = batch_layout_detection(
                     chunk_imgs_150, layout_model, layout_processor, batch_size=_layout_batch
                 )
+                _safe_cuda_sync()
+                chunk_times_layout.append(time.perf_counter() - t_chunk_layout)
                 for offset, (img_150, layout_res) in enumerate(zip(chunk_imgs_150, chunk_layouts)):
                     page_idx = chunk_start + offset
                     raw_boxes = list(getattr(layout_res, "bboxes", []) or [])
@@ -2415,14 +2464,37 @@ def _run_phase_a_layout_det_macro_batch(
     finally:
         del layout_model, layout_processor
         _release_vram_cache()
+        t_infer_layout_s = round(sum(chunk_times_layout), 4)
+        t_warm_layout_s = (
+            round(max(0.0, chunk_times_layout[0] - (sum(chunk_times_layout[1:]) / len(chunk_times_layout[1:]))), 4)
+            if len(chunk_times_layout) >= 2
+            else 0.0
+        )
+        _emit_metric(
+            stage="layout",
+            t_load_layout_s=t_load_layout_s,
+            t_warm_layout_s=t_warm_layout_s,
+            t_infer_layout_s=t_infer_layout_s,
+            vram_layout_alloc_mb=vram_layout_alloc_mb,
+            vram_layout_res_mb=vram_layout_res_mb,
+        )
 
     # ── Stage 2: Text-Line Detection + Table/Vector Reconcile ──
     det_model: Any = None
     det_processor: Any = None
+    t_load_det_s = 0.0
+    vram_det_alloc_mb = 0.0
+    vram_det_res_mb = 0.0
+    chunk_times_det: list[float] = []
     if load_det_model is not None and load_det_processor is not None and batch_text_detection is not None:
         det_ckpt = surya_settings.DETECTOR_MODEL_CHECKPOINT if surya_settings is not None else None
+        _safe_cuda_sync()
+        t_load_det_start = time.perf_counter()
         det_model = _call_surya_loader(load_det_model, det_ckpt, dev, dtype)
         det_processor = load_det_processor(checkpoint=det_ckpt) if det_ckpt else load_det_processor()
+        _safe_cuda_sync()
+        t_load_det_s = round(time.perf_counter() - t_load_det_start, 4)
+        vram_det_alloc_mb, vram_det_res_mb = _vram_snapshot_mb()
 
     macro_page_records: list[dict[str, Any]] = []
     try:
@@ -2465,7 +2537,11 @@ def _run_phase_a_layout_det_macro_batch(
                 sys.stdout.flush()
 
                 if det_model is not None and det_processor is not None and batch_text_detection is not None:
+                    _safe_cuda_sync()
+                    t_chunk_det = time.perf_counter()
                     chunk_dets = batch_text_detection(chunk_imgs_150, det_model, det_processor, batch_size=_det_batch)
+                    _safe_cuda_sync()
+                    chunk_times_det.append(time.perf_counter() - t_chunk_det)
                 else:
                     chunk_dets = [None] * len(chunk_imgs_150)
 
@@ -2635,6 +2711,20 @@ def _run_phase_a_layout_det_macro_batch(
         if det_processor is not None:
             del det_processor
         _release_vram_cache()
+        t_infer_det_s = round(sum(chunk_times_det), 4)
+        t_warm_det_s = (
+            round(max(0.0, chunk_times_det[0] - (sum(chunk_times_det[1:]) / len(chunk_times_det[1:]))), 4)
+            if len(chunk_times_det) >= 2
+            else 0.0
+        )
+        _emit_metric(
+            stage="det",
+            t_load_det_s=t_load_det_s,
+            t_warm_det_s=t_warm_det_s,
+            t_infer_det_s=t_infer_det_s,
+            vram_det_alloc_mb=vram_det_alloc_mb,
+            vram_det_res_mb=vram_det_res_mb,
+        )
 
     return macro_page_records
 
@@ -2681,8 +2771,14 @@ def _run_phase_b_rec_macro_batch(
     surya_settings = globals().get("settings")
     dev, dtype = _resolve_surya_device_dtype()
     rec_ckpt = surya_settings.RECOGNITION_MODEL_CHECKPOINT if surya_settings is not None else None
+    _safe_cuda_sync()
+    t_load_rec_start = time.perf_counter()
     rec_model = _call_surya_loader(load_rec_model, rec_ckpt, dev, dtype)
     rec_processor = load_rec_processor()
+    _safe_cuda_sync()
+    t_load_rec_s = round(time.perf_counter() - t_load_rec_start, 4)
+    vram_rec_alloc_mb, vram_rec_res_mb = _vram_snapshot_mb()
+    chunk_times_rec: list[float] = []
     results: list[dict[str, Any]] = []
 
     try:
@@ -2794,9 +2890,13 @@ def _run_phase_b_rec_macro_batch(
                         except TypeError:
                             hook_handle = None
                     try:
+                        _safe_cuda_sync()
+                        t_chunk_rec = time.perf_counter()
                         rec_result = batch_recognition(
                             all_slices_to_rec, all_langs, rec_model, rec_processor, batch_size=_rec_batch
                         )
+                        _safe_cuda_sync()
+                        chunk_times_rec.append(time.perf_counter() - t_chunk_rec)
                     finally:
                         if hook_handle is not None:
                             try:
@@ -2888,6 +2988,20 @@ def _run_phase_b_rec_macro_batch(
     finally:
         del rec_model, rec_processor
         _release_vram_cache()
+        t_infer_rec_s = round(sum(chunk_times_rec), 4)
+        t_warm_rec_s = (
+            round(max(0.0, chunk_times_rec[0] - (sum(chunk_times_rec[1:]) / len(chunk_times_rec[1:]))), 4)
+            if len(chunk_times_rec) >= 2
+            else 0.0
+        )
+        _emit_metric(
+            stage="rec",
+            t_load_rec_s=t_load_rec_s,
+            t_warm_rec_s=t_warm_rec_s,
+            t_infer_rec_s=t_infer_rec_s,
+            vram_rec_alloc_mb=vram_rec_alloc_mb,
+            vram_rec_res_mb=vram_rec_res_mb,
+        )
 
     if not defer_rare_char_masking and results:
         apply_rare_char_masking_to_pages(results)
@@ -2964,6 +3078,7 @@ def main(args=None):
         sys.stdout.flush()
 
     _apply_surya_runtime_patches()
+    _emit_metric(stage="init", device=_device, t_cuda_s=_t_cuda_init_s, t_import_s=_t_surya_import_s)
 
     output_dir = args.output_dir
     os.makedirs(output_dir, exist_ok=True)
@@ -3019,6 +3134,7 @@ def main(args=None):
                     defer_rare_char_masking=True,
                 )
 
+            t_post_start = time.perf_counter()
             book_script, rare_char_findings = apply_rare_char_masking_to_pages(pdf_info_list)
             for page_info in pdf_info_list:
                 for blk in page_info.get("para_blocks", []):
@@ -3177,6 +3293,7 @@ def main(args=None):
                 print(json.dumps({"progress": 90, "message": f"[INFO] Footnote audit report generated: {os.path.basename(report_path)}"}))
                 sys.stdout.flush()
 
+            _emit_metric(stage="post", pages=total_pages, t_post_s=round(time.perf_counter() - t_post_start, 4))
             success_count += 1
 
         except Exception as e:
