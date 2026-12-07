@@ -13,6 +13,7 @@ Verifies:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -27,32 +28,100 @@ from src.web.routers.ocr_router import finalize_ocr_cold_start_metric, ocr_cold_
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _parse_version_tuple(raw: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in raw.strip().split("."))
+
+
+def _extract_req_spec(req_text: str, pkg_name: str) -> str:
+    pattern = re.compile(rf"^\s*{re.escape(pkg_name)}([^\s#]+)", re.IGNORECASE | re.MULTILINE)
+    match = pattern.search(req_text)
+    assert match is not None, f"Missing requirement entry for {pkg_name}"
+    return match.group(1).strip()
+
+
+def _assert_bounded_range(
+    req_text: str,
+    pkg_name: str,
+    min_lower: str,
+    expected_upper: str,
+) -> None:
+    spec = _extract_req_spec(req_text, pkg_name)
+    lower_match = re.search(r">=([0-9]+(?:\.[0-9]+)*)", spec)
+    upper_match = re.search(r"<([0-9]+(?:\.[0-9]+)*)", spec)
+    assert lower_match is not None, f"{pkg_name} missing '>=' lower bound in '{spec}'"
+    assert upper_match is not None, f"{pkg_name} missing '<' upper bound in '{spec}'"
+    lower_ver = _parse_version_tuple(lower_match.group(1))
+    upper_ver = _parse_version_tuple(upper_match.group(1))
+    assert lower_ver >= _parse_version_tuple(min_lower), (
+        f"{pkg_name} lower bound {lower_match.group(1)} < {min_lower}"
+    )
+    assert upper_ver == _parse_version_tuple(expected_upper), (
+        f"{pkg_name} upper bound {upper_match.group(1)} != {expected_upper}"
+    )
+    assert lower_ver < upper_ver, f"{pkg_name} lower bound {lower_ver} >= upper bound {upper_ver}"
+
+
 def test_b0_dependency_baseline_and_dependabot_guardrails() -> None:
     req_txt = (PROJECT_ROOT / "requirements.txt").read_text(encoding="utf-8")
     req_ci = (PROJECT_ROOT / "requirements-ci.txt").read_text(encoding="utf-8")
     dependabot = (PROJECT_ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8")
 
-    # Core runtime lock matching startup_maintenance.run_preflight (< 4.50) & local Surya 0.7.0 models
-    assert "surya-ocr==0.7.0" in req_txt
-    assert "transformers==4.48.3" in req_txt
-    assert "huggingface_hub>=0.24.0,<1.0.0" in req_txt
-    assert "Pillow>=10.2.0,<11.0.0" in req_txt
-    assert "opencv-python>=4.10.0,<5.0.0.0" in req_txt
-    assert "torch>=2.6.0,<2.8.0" in req_txt
-    assert "PyMuPDF==1.26.4" in req_txt
+    # Core runtime exact locks matching startup_maintenance.run_preflight (< 4.50) & start_app.bat
+    assert _extract_req_spec(req_txt, "surya-ocr") == "==0.7.0"
+    assert _extract_req_spec(req_txt, "transformers") == "==4.48.3"
+    assert _extract_req_spec(req_txt, "PyMuPDF") == "==1.26.4"
 
-    # CI requirements must share compatible upper bounds
-    assert "PyMuPDF==1.26.4" in req_ci
-    assert "Pillow>=10.2.0,<11.0.0" in req_ci
-    assert "opencv-python-headless>=4.10.0,<5.0.0.0" in req_ci
-    assert "numpy>=2.0.0,<2.4.0" in req_ci
+    # Range-pinned runtime dependencies must keep compatible upper bounds
+    _assert_bounded_range(req_txt, "huggingface_hub", min_lower="0.24.0", expected_upper="1.0.0")
+    _assert_bounded_range(req_txt, "Pillow", min_lower="10.2.0", expected_upper="11.0.0")
+    _assert_bounded_range(req_txt, "opencv-python", min_lower="4.9.0.80", expected_upper="5.0.0.0")
+    _assert_bounded_range(req_txt, "torch", min_lower="2.6.0", expected_upper="2.8.0")
 
-    # Dependabot guardrails against repeating #36 cross-major breakage
-    assert 'dependency-name: "surya-ocr"' in dependabot
-    assert 'dependency-name: "transformers"' in dependabot
-    assert '>= 4.50.0' in dependabot
-    assert 'dependency-name: "pillow"' in dependabot
-    assert 'dependency-name: "opencv-python"' in dependabot
+    # CI requirements must share exact PyMuPDF pin and compatible upper bounds
+    assert _extract_req_spec(req_ci, "PyMuPDF") == "==1.26.4"
+    _assert_bounded_range(req_ci, "Pillow", min_lower="10.2.0", expected_upper="11.0.0")
+    _assert_bounded_range(req_ci, "opencv-python-headless", min_lower="4.9.0.80", expected_upper="5.0.0.0")
+    _assert_bounded_range(req_ci, "numpy", min_lower="2.0.0", expected_upper="2.4.0")
+
+    # Dependabot guardrails against repeating #36 cross-major breakage & #119 exact-pin drift
+    assert 'versioning-strategy: "increase-if-necessary"' in dependabot
+    ignore_blocks: dict[str, str] = {}
+    for match in re.finditer(
+        r'^\s*-\s*dependency-name:\s*"([^"]+)"(.*?)(?=^\s*-\s*dependency-name:|\n\s*-\s*package-ecosystem:|\Z)',
+        dependabot,
+        flags=re.MULTILINE | re.DOTALL,
+    ):
+        ignore_blocks[match.group(1)] = match.group(2)
+
+    for exact_locked in ("surya-ocr", "transformers", "pymupdf"):
+        block = ignore_blocks.get(exact_locked, "")
+        for update_type in (
+            "version-update:semver-major",
+            "version-update:semver-minor",
+            "version-update:semver-patch",
+        ):
+            assert update_type in block, (
+                f"Dependabot must ignore '{update_type}' for exact-pinned '{exact_locked}'"
+            )
+
+    for bounded_pkg in (
+        "huggingface-hub",
+        "huggingface_hub",
+        "pillow",
+        "opencv-python",
+        "opencv-python-headless",
+        "torch",
+        "numpy",
+    ):
+        assert bounded_pkg in ignore_blocks, f"Dependabot missing ignore block for '{bounded_pkg}'"
+
+
+def test_b0_bounded_range_helper_rejects_unbounded_or_cross_major() -> None:
+    _assert_bounded_range("Pillow>=10.4.0,<11.0.0\n", "Pillow", min_lower="10.2.0", expected_upper="11.0.0")
+    with pytest.raises(AssertionError):
+        _assert_bounded_range("Pillow>=13.0.0\n", "Pillow", min_lower="10.2.0", expected_upper="11.0.0")
+    with pytest.raises(AssertionError):
+        _assert_bounded_range("opencv-python>=5.1.0.95\n", "opencv-python", min_lower="4.9.0.80", expected_upper="5.0.0.0")
 
 
 def test_b0_zero_log_metric_sanitization_and_fixed_cost_ratio() -> None:

@@ -801,3 +801,40 @@ No new design decision is required.
   - `python -m pyright src/scripts/native_dialog.py tests/test_native_dialog.py` 與嚴格 CI `pyright` 閘門：皆 `0 errors, 0 warnings, 0 informations`。
   - `python -m compileall -q -f src main.py config tests` 與 `python src/scripts/generate_ts_contracts.py --check`：通過。
   - 全套非 `heavy` 回歸測試：`753 passed, 17 skipped, 83 deselected`（`ruff` 本機未安裝，已記錄）。
+
+---
+
+## BUG-020 — GitHub Actions CI #119（Dependabot PR #44）觸發 `test_b0_dependency_baseline_and_dependabot_guardrails` 失敗
+
+### Bug Description
+
+合併 PR #43（B0 依賴鎖定）後，Dependabot 開立 PR #44（`dependabot/pip/python-dependencies-9e115bad76`，CI Run #119），在 `Tests (Non-Heavy Unit & Regression)` 失敗：`tests/test_b0_baseline_and_metrics.py::test_b0_dependency_baseline_and_dependabot_guardrails` 斷言 `transformers==4.48.3` 失敗。
+
+### Status
+
+CLOSED
+
+### Root Cause
+
+1. `.github/dependabot.yml` 對精確鎖定套件之忽略範圍過寬：`transformers` 僅忽略 `>= 4.50.0`（放行 `4.48.3 -> 4.49.0`）、`pymupdf` 僅忽略 `>= 2.0.0`（放行 `1.26.4 -> 1.28.2`）、`surya-ocr` 未涵蓋 `semver-patch`，與 `start_app.bat#L30` 及 B0 精確基準鎖定衝突。
+2. `.github/dependabot.yml` 未設定 `versioning-strategy: "increase-if-necessary"`，導致 Dependabot 持續抬升區間鎖定套件（`Pillow`、`opencv-python`、`opencv-python-headless`、`huggingface_hub`、`torch`、`numpy`）的下界版本字串。
+3. `tests/test_b0_baseline_and_metrics.py` 對區間鎖定套件採用固定完整字串比對（含下界版本），使區間內合法更新亦會誤判失敗。
+
+### Decision Gate
+
+No new design decision is required.
+沿用 PR #43 建立之 B0 依賴鎖定基準（對齊 `start_app.bat#L30` 與 `startup_maintenance.py#L88-L93`），僅補齊 `.github/dependabot.yml` 防護缺口並將區間鎖定測試改為語意化上下界檢查。
+
+### Resolution
+
+- `.github/dependabot.yml`：
+  - 於 `pip` 區段新增 `versioning-strategy: "increase-if-necessary"`，避免對已滿足區間的套件無謂更動下界。
+  - 將精確鎖定套件 `surya-ocr`、`transformers`、`pymupdf` 全數設為忽略 `semver-major` / `semver-minor` / `semver-patch`，徹底阻斷 `4.48.3 -> 4.49.0` 與 `1.26.4 -> 1.28.2` 飄移。
+- `tests/test_b0_baseline_and_metrics.py`：
+  - 保留 `surya-ocr==0.7.0`、`transformers==4.48.3`、`PyMuPDF==1.26.4` 精確鎖定驗證；改以 `_assert_bounded_range()` 驗證區間鎖定套件的下界底線與上限鎖定（`<1.0.0`、`<11.0.0`、`<5.0.0.0`、`<2.8.0`、`<2.4.0`），並新增單元測試覆蓋越界／無上限情境。
+  - 驗證 `.github/dependabot.yml` 具備 `versioning-strategy: "increase-if-necessary"` 與各套件獨立忽略區塊。
+- 驗證：
+  - `python -m pytest tests/test_b0_baseline_and_metrics.py -v`：`5 passed`。
+  - `python -m pyright ... tests/test_b0_baseline_and_metrics.py`：`0 errors, 0 warnings, 0 informations`。
+  - YAML 解析、`compileall`、`generate_ts_contracts.py --check`：通過。
+  - 全套非 `heavy` 回歸測試：`791 passed, 17 skipped, 0 failed`（本機無 `ruff`，交由 GitHub Actions CI 驗證）。
