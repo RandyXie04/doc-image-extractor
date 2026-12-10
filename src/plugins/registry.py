@@ -143,13 +143,13 @@ class TaskPluginRegistry:
             id="latex_studio",
             name="LaTeX 公式工坊",
             category="auxiliary_task",
-            description="純前端數學公式編輯、AI 識圖轉 LaTeX、即時預覽與 InDesign / Word MathML 雙向轉換。",
+            description="本機 ONNX 免 Token 公式識圖轉 LaTeX、即時預覽與 InDesign / Word MathML 雙向轉換（亦支援雲端 API）。",
             icon="sigma",
             entry_url="/static/latex_studio.html",
-            api_prefix="",
+            api_prefix="/api/latex_studio/recognize",
             allowed_input_exts=[".png", ".jpg", ".jpeg", ".webp", ".gif"],
             output_types=["tex", "mml", "svg", "png"],
-            requires_gpu=False,
+            requires_gpu=True,
             order=130,
         )))
 

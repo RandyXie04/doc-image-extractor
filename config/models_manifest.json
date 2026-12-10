@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "github_repo": "RandyXie04/doc-image-extractor",
+  "models": {
+    "pdf_extract_mfd.onnx": {
+      "filename": "pdf_extract_mfd.onnx",
+      "release_tag": "models-v1",
+      "sha256": "8b7538b0f8ae0b067afda644c938587868ef86471d130febf476cbcf854fc48f",
+      "size_bytes": 175223051,
+      "required_on_startup": true,
+      "description": "YOLOv8l Mathematical Formula Detection (MFD) ONNX (imgsz=1280)"
+    },
+    "pdf_extract_mfr.onnx": {
+      "filename": "pdf_extract_mfr.onnx",
+      "release_tag": "models-v1",
+      "sha256": "71b6d389cf7b857e45252a4b98cfced1a3ffca7bf24d9497d02d052a41d9493b",
+      "size_bytes": 593915961,
+      "required_on_startup": true,
+      "upstream_fallback_url": "https://www.modelscope.cn/models/RapidAI/RapidDoc/resolve/v1.0.0/formula/PP-FormulaNet_plus-M/pp_formulanet_plus_m.onnx",
+      "description": "PP-FormulaNet_plus-M Mathematical Formula Recognition (MFR) single-file ONNX (384x384)"
+    }
+  }
+}

@@ -240,6 +240,15 @@ export interface FormulaTaskStatusResponse {
   readonly final_files?: Record<string, string>;
 }
 
+export interface LatexStudioRecognizeResponse {
+  readonly status: "success";
+  readonly latex: string;
+  readonly mathml: string;
+  readonly engine: string;
+  readonly active_provider: string;
+  readonly elapsed_ms: number;
+}
+
 export interface ExtractImagesResponse {
   readonly success: boolean;
   readonly count: number;
