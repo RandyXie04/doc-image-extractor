@@ -838,3 +838,43 @@ No new design decision is required.
   - `python -m pyright ... tests/test_b0_baseline_and_metrics.py`：`0 errors, 0 warnings, 0 informations`。
   - YAML 解析、`compileall`、`generate_ts_contracts.py --check`：通過。
   - 全套非 `heavy` 回歸測試：`791 passed, 17 skipped, 0 failed`（本機無 `ruff`，交由 GitHub Actions CI 驗證）。
+
+---
+
+## BUG-021 — 全自動整稿腳注轉換失效（裁切後獨立圓圈注標 `②`～`⑥` 遺失與無注標正文誤轉腳注）
+
+### Bug Description
+
+於【全自動整稿】啟用腳注轉換（`no_footnote=False`）並搭配邊界裁切處理書籍（如 `AAAS本`）時出現四項異常：
+1. 無注標正文段落中途行（如 p.10 `家———夏...延续了1500 年左`、p.7 `1988 年...`）及書末小字參考文獻（p.266–268）被抽離轉為 `[^pX_1]` 假腳注，造成正文段落斷裂。
+2. 頁底圓圈注標除 `①` 外其餘 `②`～`⑥` 皆未在正文中轉換，且多筆腳注被併入單筆 `id=1`、換行短尾行（如 p.8 `88 页。`）遺失。
+3. 長腳注（如 p.135）首行被 `0.65 * page_h` 硬上限截斷，行內子條列 `(1)`～`(11)` 及外文作者縮寫 `B. 格林`（p.255、p.261）被誤切為多筆假腳注。
+4. 段末降級錨點拼出 `:::[^p10_1]`，破壞 Pandoc 圍欄並在 Word 輸出洩漏字面 `:::`。
+
+### Status
+
+CLOSED
+
+### Root Cause
+
+1. **已裁切頁面未停用二次側邊過濾**：`book_layout_extractor.py` 在裁切後頁寬（如 `394pt`）上仍硬套 `bbox[2] < page_w * 0.12 (47.3pt)` 與 `w < 25` 過濾，將原本位於版心內的獨立 `①`～`⑥` 區塊（`x=[33.7, 41.5]`）與短尾行整塊刪除；失去前綴注標後全部注釋併入 `id=1`，使正文僅 `①` 被替換、`②`～`⑥` 殘留。
+2. **上下裁切與 `0.65 * page_h` 偏移**：無四向獨立裁切感知，長腳注首行（p.135 `63.8%` 頁高）及上下裁切後頂底 13% 正文行受百分比閾值誤傷。
+3. **字級取整零容差 + 無注標文獻正則猜測**：`10.29pt` 正文取整為 `10.5pt` 後 `avg_size >= body_size` 失效，且 `is_strong_citation_text()` 以 `\d{4}\s*年` 及過寬書名規則誤抓正文，同時依賴出版資訊反而漏判純補充文字腳注。
+4. **行內切分未鎖定體系**：`FN_MARKER_PATTERN` 未鎖定當頁注標體系且未排除 `B. 格林` 縮寫。
+5. **降級錨點直接拼接於圍欄外**：`page_paragraphs[-1] + fn_tag` 寫在 closing `:::` 之後。
+
+### Decision Gate
+
+ADR-017（記錄於 `docs/DECISIONS.md`）：建立四向獨立裁切感知與版心保護、未取整 `raw_body_size` 與向量分隔線優先偵測、雙通道腳注判定全面收斂於「內文注標 ↔ 頁底同編號注標」雙向配對、同體系切分鎖定與外文縮寫防護，以及 Pandoc 圍欄內安全錨點插入。
+
+### Resolution
+
+- `src/extraction/citation_and_footnote_utils.py`：新增 `is_foreign_author_initial_match`、`get_footnote_marker_family`、`filter_footnote_split_matches`、`has_body_callout_for_footnote`、`append_footnote_tag_inside_markdown_block`，並收緊 `is_strong_citation_text`。
+- `src/scripts/book_layout_extractor.py`：新增 `_get_page_crop_info`、`_estimate_body_column_x_bounds`、`_is_outer_side_margin_block`、`_detect_footnote_separator_y`、`_is_footnote_sized_block`、`_resolve_page_footnotes_and_restore`；`build_document_profile` 輸出未取整 `raw_body_size`；修正 `_consume_footnote_prefix` 不丟棄遭拒絕偽標記開頭之正常腳注文字；跨頁表格書眉／頁尾略過邏輯與 `_finalize_page_footnotes` 同步具備四向裁切與圍欄安全防護。
+- `src/scripts/process_ocr.py`：同步改用 `filter_footnote_split_matches`、移除無內文注標匹配之 `is_strong_citation_text` 強行降級分支，並接入 `append_footnote_tag_inside_markdown_block`。
+- `tests/test_footnote_cropped_and_circled_regression.py`：新增 7 項回歸測試覆蓋四向裁切、獨立圓圈注標、短尾行、純補充說明腳注、超長腳注、行內 `(1)..(11)` 與 `B. 格林`、無注標正文與參考文獻排除、跨頁續接、圍欄內錨點與 OCR 雙通道。
+- 驗證：
+  - 目標測試套件（`test_footnote_cropped_and_circled_regression.py` 等 8 個檔案）：`96 passed, 5 skipped`（略過項為本機缺少之外部 `元明文学经典研究-内文.pdf`）。
+  - 真實樣本 `AAAS本`（`7f076361-e400-4640-a094-0b46238bf1fb.pdf`，269 頁，左右裁切 12%）端到端暫存驗證：`footnotes_matched = 269, footnotes_fallback = 0`，0 筆空腳注、正文 0 殘留圓圈數字、`.docx` 0 字面 `:::`、`word/footnotes.xml` 計 269 筆。
+  - `python -m pyright` 嚴格閘門與修改檔案全數 `0 errors, 0 warnings, 0 informations`；`compileall` 與 `generate_ts_contracts.py --check` 通過。
+  - 全套非 `heavy` 回歸測試：`798 passed, 17 skipped, 83 deselected, 0 failed`（本機未安裝 `ruff`，已記錄待 GitHub Actions CI 驗證）。

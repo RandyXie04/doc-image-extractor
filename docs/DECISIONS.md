@@ -370,3 +370,50 @@ Accepted
 
 BUG-017
 
+---
+
+## ADR-017 — 雙通道腳注雙向注標配對收斂、四向裁切感知與同體系切分鎖定架構
+
+### Status
+
+Accepted
+
+### Context
+
+在全自動整稿管線開啟腳注轉換（`no_footnote=False`）處理實務排版書籍（如方正書版雙向獨立圓圈注標、含純補充說明文字腳注與四向視覺裁切邊界之 PDF）時，既有架構暴露出五項系統性缺陷：
+
+1. **未區分已裁切邊界的二次百分比側邊過濾誤刪頁底注標與短尾行**：前端視覺裁切已重設 `page.cropbox` 並移除外側直排書眉，但 `book_layout_extractor.py` 仍對裁切後頁寬硬套 `bbox[2] < page_w * 0.12`（且寬 `< 25pt`）過濾，將原本位於正文左緣與首行縮排處的獨立圓圈注標（`①`～`⑥`）與換行短尾行（如 `88 页。`）整塊刪除，導致剩餘注釋內容全部併入單筆 `id=1`、正文中 `②`～`⑥` 全數失效。
+2. **上下裁切偏移與 `0.65 * page_h` 硬上限腰斬長腳注**：當腳注較長（首行位於頁高 `63.8%` 處）或頁面經上／下裁切使版心貼近頂底 13% 時，硬編碼垂直比例會截斷長腳注首行並將裁切後首末行正文誤判為書眉頁尾。
+3. **字級取整零容差與無注標文獻正則猜測雙向失準**：`build_document_profile` 將 `10.29pt` 正文取整為 `10.5pt` 後，`_is_vector_footnote_candidate` 的 `avg_size >= body_size` 零容差門檻被繞過；加上依賴 `is_strong_citation_text()` 猜測無注標腳注，不僅將含年份／書名的下 35% 正文與書末參考文獻誤轉為腳注，亦會漏判不含出版社或版本訊息的純補充說明文字腳注。
+4. **行內未鎖定注標體系與外文姓名縮寫防護缺口**：頁底腳注內的條列 `(1)`～`(11)` 與外文人名縮寫 `B. 格林` 被誤切為獨立假腳注。
+5. **段末降級錨點外溢至 Pandoc `:::` 圍欄外**：`page_paragraphs[-1] + fn_tag` 產生 `:::[^pX_Y]`，破壞圍欄解析並在 `.docx` 洩漏字面 `:::`。
+
+### Decision
+
+1. **四向獨立裁切感知（`_get_page_crop_info`）與版心保護（`_estimate_body_column_x_bounds`）**：
+   - 依 `page.cropbox` 與 `page.mediabox` 獨立計算 `(crop_top, crop_bottom, crop_left, crop_right)` 與原始頁高映射：已裁切邊界自動停用對應二次百分比過濾（左/右 12%、上 13%、下 10%～13%）；且位於版心水平包絡 `[col_x0 - 5, col_x1 + 5]` 內的窄區塊永不視為側邊書眉刪除。
+2. **未取整基準字級 `raw_body_size` 與向量分隔線優先邊界**：
+   - `build_document_profile` 保留 `0.5pt` 取整之 `body_size`（維持既有標題門檻與 Golden SHA-256 相容性），另輸出 `0.01pt` 精度 `raw_body_size`；腳注候選須滿足 `avg_size <= raw_body_size - 0.95pt` 且未被人工對應為標題或圖說。
+   - `_detect_footnote_separator_y()` 優先偵測版心左對齊之頁底向量腳注分隔橫線（放寬至 `0.18 * page_h` 以上，免受長腳注與上下裁切偏移截斷）。
+3. **雙通道腳注判定收斂於「內文注標 ↔ 頁底同編號注標」雙向配對**：
+   - 廢除以 `is_strong_citation_text()` 憑空將無注標區塊或無內文配對區塊抽離為腳注之機制；頁底小字候選區（含文獻出處與無版本訊息之純補充文字）須與當頁內文注標雙向配對成立（或位於分隔線下且具明確注標／跨頁無注標續段），否則全數依閱讀順序退回正文（`body_blocks`）。
+4. **同體系行內切分鎖定與外文人名縮寫防護（`citation_and_footnote_utils.py`）**：
+   - `filter_footnote_split_matches()` 鎖定當頁腳注注標體系（`STRONG_MARKER_FAMILIES`），排除行內異體系子條列（如 `①` 內的 `(1)`～`(11)`）及外文姓名縮寫（如 `B. 格林`、`J. D.`），並於 Vector PDF 與 OCR 雙通道同步套用。
+5. **Pandoc 圍欄安全錨點插入（`append_footnote_tag_inside_markdown_block`）**：
+   - 降級錨點一律插入 `\n:::` 圍欄之前，杜絕 `:::[^pX_Y]` 破壞區塊結構。
+
+### Alternatives
+
+- **替代方案 A：僅微調 `is_strong_citation_text` 正則並保留無注標文獻猜測**。無法涵蓋無書目版本訊息的純補充文字腳注，且仍易誤傷含出版資訊之正文與書末參考文獻。
+- **替代方案 B：全域停用行中腳注切分**。會使同一行並排多筆短腳注（`①… ②…`）無法拆分為獨立腳注。
+
+### Consequences
+
+- 四向裁切下獨立圓圈注標、換行短尾行、超長腳注首行、純補充說明腳注與跨頁續段均能精準轉換；無注標正文與書末參考文獻誤判歸零。
+- 雙通道共用 `citation_and_footnote_utils.py` 規則，行為一致且維持既有 `test_08_legacy_golden_baselines_unaffected` SHA-256 基準不變。
+
+### Related Bug
+
+BUG-021
+
+

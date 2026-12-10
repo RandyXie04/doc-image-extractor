@@ -25,10 +25,12 @@ from config import PATHS
 from src.extraction.contracts import MISSING_GLYPH_TOKEN, RARE_CHAR_CONF_THRESHOLD
 from src.utils.path_helper import strip_known_doc_extension
 from src.extraction.citation_and_footnote_utils import (
+    append_footnote_tag_inside_markdown_block,
+    filter_footnote_split_matches,
+    get_footnote_marker_family,
     has_ocr_marker_match_in_block,
     is_citation_continuation_marker,
     is_strong_citation_text,
-    is_valid_footnote_split_match,
     try_replace_alpha_fallback,
     try_replace_primary_marker,
 )
@@ -1609,22 +1611,7 @@ _OCR_FOOTNOTE_ENTRY_PATTERN = re.compile(
 
 
 def _get_ocr_marker_type(m_str: str) -> str:
-    if not m_str:
-        return "empty"
-    m_str = m_str.strip()
-    if re.match(r'^[①-⑩\u2460-\u24ff\u2780-\u2793\u3251-\u325f]', m_str):
-        return "circled"
-    if re.match(r'^[\[［〔【]', m_str):
-        return "bracket"
-    if re.match(r'^[⁰¹²³⁴⁵⁶⁷⁸⁹]', m_str):
-        return "superscript"
-    if m_str.startswith('注'):
-        return "zhu"
-    if m_str.startswith(('(', '（')):
-        return "paren"
-    if re.match(r'^[a-jA-J]', m_str):
-        return "alpha"
-    return "dot"
+    return get_footnote_marker_family(m_str)
 
 
 def _resolve_ocr_marker_number(marker_str: str) -> int:
@@ -1652,12 +1639,9 @@ def parse_footnote_entries(text):
         return []
 
     raw_matches = list(_OCR_FOOTNOTE_ENTRY_PATTERN.finditer(text))
-    all_matches = [m for m in raw_matches if is_valid_footnote_split_match(text, m)]
-    if not all_matches:
+    matches, _ = filter_footnote_split_matches(text, raw_matches)
+    if not matches:
         return [{"id": 1, "raw_marker": "", "content": text.strip()}]
-
-    first_type = _get_ocr_marker_type(all_matches[0].group(1))
-    matches = [m for m in all_matches if _get_ocr_marker_type(m.group(1)) == first_type]
 
     entries = []
     leading_text = text[:matches[0].start()].strip()
@@ -1949,15 +1933,6 @@ def _classify_ocr_footnote_entry(
             "msg": f"注釋 [{fn_id}] 雙向匹配成功，已替換正文標記。",
         })
         return True
-    if is_strong_citation_text(content):
-        entry["is_fallback_citation"] = True
-        audit_records.append({
-            "page": page_num,
-            "type": "FALLBACK",
-            "id": fn_id,
-            "msg": f"⚠️ 警告：文獻注釋 [{fn_id}] 正文未偵測到上標，已安全降級插入至當頁段落末端。內容：{content[:35]}...",
-        })
-        return True
     return False
 
 
@@ -2026,7 +2001,9 @@ def _attach_ocr_fallback_footnote(rendered_body: list[dict], fn_id: int, fn_ref_
         return
     target_idx = non_empty_indices[0]
     target_md, replaced = try_replace_alpha_fallback(rendered_body[target_idx]["md"], fn_id, fn_ref_tag)
-    rendered_body[target_idx]["md"] = target_md if replaced else (rendered_body[target_idx]["md"].rstrip() + fn_ref_tag)
+    rendered_body[target_idx]["md"] = (
+        target_md if replaced else append_footnote_tag_inside_markdown_block(rendered_body[target_idx]["md"], fn_ref_tag)
+    )
 
 
 def _apply_ocr_footnotes_to_rendered_body(
