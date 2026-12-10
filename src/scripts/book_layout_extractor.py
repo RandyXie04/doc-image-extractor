@@ -152,9 +152,11 @@ from src.extraction.citation_and_footnote_utils import (
     _WEAK_MARKER_RE,
     _circled_to_int,
     _replace_fn_markers_in_text,
+    append_footnote_tag_inside_markdown_block,
+    filter_footnote_split_matches,
+    has_body_callout_for_footnote,
     is_citation_continuation_marker,
     is_strong_citation_text,
-    is_valid_footnote_split_match,
     try_replace_alpha_fallback,
 )
 
@@ -515,14 +517,51 @@ def _is_part_heading_candidate(text: str) -> bool:
     return bool(_PART_DETECT_RE.match(s))
 
 
+def _get_page_crop_info(page: Any) -> Dict[str, Any]:
+    """Inspect cropbox vs mediabox to detect independent four-way (top/bottom/left/right) visual crops."""
+    rect = getattr(page, "rect", None)
+    page_h = float(getattr(rect, "height", 800.0) or 800.0)
+    info: Dict[str, Any] = {
+        "is_cropped": False,
+        "crop_top": False,
+        "crop_bottom": False,
+        "crop_left": False,
+        "crop_right": False,
+        "orig_h": page_h,
+        "crop_y0_offset": 0.0,
+    }
+    try:
+        cb = getattr(page, "cropbox", None)
+        mb = getattr(page, "mediabox", None)
+        if cb is not None and mb is not None:
+            crop_left = (float(cb.x0) - float(mb.x0)) > 3.0
+            crop_right = (float(mb.x1) - float(cb.x1)) > 3.0
+            crop_top = (float(cb.y0) - float(mb.y0)) > 3.0
+            crop_bottom = (float(mb.y1) - float(cb.y1)) > 3.0
+            orig_h = float(mb.height) if float(mb.height) > 0.0 else page_h
+            info.update({
+                "is_cropped": bool(crop_left or crop_right or crop_top or crop_bottom),
+                "crop_top": crop_top,
+                "crop_bottom": crop_bottom,
+                "crop_left": crop_left,
+                "crop_right": crop_right,
+                "orig_h": orig_h,
+                "crop_y0_offset": max(0.0, float(cb.y0) - float(mb.y0)),
+            })
+    except Exception:
+        pass
+    return info
+
+
 def build_document_profile(doc: fitz.Document) -> dict:
     """
     毫秒級全書特徵探勘：
-    1. 統計正文基準字級 (body_size)、主字體 (body_font) 與動態階層標記 (has_part_level)
+    1. 統計正文基準字級 (body_size / raw_body_size)、主字體 (body_font) 與動態階層標記 (has_part_level)
     2. 結合 PDF 原生書籤 (doc.get_toc()) 與目錄頁解析 (toc_parser) 建立全書標題索引
     """
     font_counter = Counter()
     size_counter = Counter()
+    raw_size_counter = Counter()
     toc_index = {}
     is_native_toc = False
     has_part_level = False
@@ -553,6 +592,7 @@ def build_document_profile(doc: fitz.Document) -> dict:
             page = doc[p_idx]
             page_h = float(getattr(getattr(page, "rect", None), "height", 800.0) or 800.0)
             page_w = float(getattr(getattr(page, "rect", None), "width", 595.0) or 595.0)
+            crop_top = bool(_get_page_crop_info(page).get("crop_top", False))
             page_dict = getattr(page, "get_text")("dict")
         except Exception:
             continue
@@ -560,7 +600,7 @@ def build_document_profile(doc: fitz.Document) -> dict:
             if b.get("type") != 0:
                 continue
             bb = b.get("bbox", [0, 0, 0, 0])
-            in_header_band = len(bb) >= 4 and float(bb[3]) <= page_h * 0.13
+            in_header_band = (not crop_top) and len(bb) >= 4 and float(bb[3]) <= page_h * 0.13
             for line in b.get("lines", []):
                 line_text_parts = []
                 line_max_sz = 0.0
@@ -571,9 +611,11 @@ def build_document_profile(doc: fitz.Document) -> dict:
                         line_text_parts.append(raw_txt)
                     line_max_sz = max(line_max_sz, float(span.get("size", 0.0) or 0.0))
                     if len(txt) >= 5:  # 以長句統計正文特徵
-                        sz = round(span.get("size", 10.5) * 2) / 2
+                        raw_sz = float(span.get("size", 10.5) or 10.5)
+                        sz = round(raw_sz * 2) / 2
                         fn = (span.get("font") or "").split("+", 1)[-1].lower()
                         size_counter[sz] += len(txt)
+                        raw_size_counter[round(raw_sz, 2)] += len(txt)
                         font_counter[fn] += len(txt)
                 if not has_part_level and line_text_parts and (
                     not in_header_band or (line_max_sz >= 12.5 and not is_page_header(b, page_h, page_w))
@@ -610,10 +652,12 @@ def build_document_profile(doc: fitz.Document) -> dict:
             pass
 
     body_size = size_counter.most_common(1)[0][0] if size_counter else 10.5
+    raw_body_size = raw_size_counter.most_common(1)[0][0] if raw_size_counter else body_size
     body_font = font_counter.most_common(1)[0][0] if font_counter else ""
 
     return {
         "body_size": body_size,
+        "raw_body_size": raw_body_size,
         "body_font": body_font,
         "toc_index": toc_index,
         "is_native_toc": is_native_toc,
@@ -1258,6 +1302,155 @@ def _clean_block_spans_and_extract_text(block: Dict[str, Any]) -> str:
     return "".join(s.get("text", "") for l in block.get("lines", []) for s in l.get("spans", [])).strip()
 
 
+def _estimate_body_column_x_bounds(
+    blocks: List[Dict[str, Any]],
+    page_w: float,
+    page_h: float = 0.0,
+    is_cropped: bool = False,
+) -> Optional[Tuple[float, float]]:
+    """Estimate horizontal bounds [col_x0, col_x1] of main prose lines to protect column-interior narrow blocks."""
+    x0s: List[float] = []
+    x1s: List[float] = []
+    for b in blocks:
+        if b.get("type") != 0:
+            continue
+        bb = b.get("bbox", [0, 0, 0, 0])
+        if len(bb) < 4:
+            continue
+        if is_cropped and page_h > 0.0:
+            cy = (float(bb[1]) + float(bb[3])) * 0.5
+            cx = (float(bb[0]) + float(bb[2])) * 0.5
+            if cy < 0.0 or cy > page_h or cx < 0.0 or cx > page_w:
+                continue
+        if (float(bb[2]) - float(bb[0])) >= page_w * 0.30:
+            x0s.append(float(bb[0]))
+            x1s.append(float(bb[2]))
+    if not x0s:
+        return None
+    return (min(x0s), max(x1s))
+
+
+def _is_outer_side_margin_block(
+    bbox: Sequence[float],
+    page_w: float,
+    col_bounds: Optional[Tuple[float, float]] = None,
+    crop_left: bool = False,
+    crop_right: bool = False,
+) -> bool:
+    """Return True only when a narrow (<25pt) block lies outside the main text column on an uncropped side."""
+    x0, x1 = float(bbox[0]), float(bbox[2])
+    if (x1 - x0) >= 25.0:
+        return False
+    if col_bounds is not None:
+        col_x0, col_x1 = col_bounds
+        if x1 >= col_x0 - 5.0 and x0 <= col_x1 + 5.0:
+            return False
+        if (not crop_left and x1 < col_x0 - 6.0) or (not crop_right and x0 > col_x1 + 6.0):
+            return True
+        return False
+    if (not crop_left and x1 < page_w * 0.12) or (not crop_right and x0 > page_w * 0.88):
+        return True
+    return False
+
+
+def _detect_footnote_separator_y(
+    page: Any,
+    blocks: List[Dict[str, Any]],
+    col_bounds: Optional[Tuple[float, float]],
+    page_w: float,
+    page_h: float,
+    table_bboxes: List[Any],
+    raw_body_size: float,
+) -> Optional[float]:
+    """Detect the topmost left-aligned vector footnote separator rule on the page (safe across crops)."""
+    try:
+        drawings = page.get_drawings()
+    except Exception:
+        return None
+    if not drawings:
+        return None
+
+    col_x0 = col_bounds[0] if col_bounds is not None else 0.0
+    img_rects = [
+        b.get("bbox", [0, 0, 0, 0]) for b in blocks if b.get("type") == 1 and len(b.get("bbox", [])) >= 4
+    ]
+    candidates: List[float] = []
+
+    for d in drawings:
+        rect = d.get("rect")
+        if rect is None:
+            continue
+        rx0, ry0, rx1, ry1 = float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1)
+        rw = rx1 - rx0
+        rh = ry1 - ry0
+        if rh > 4.0 or rw < 25.0 or rw > page_w * 0.58:
+            continue
+        if ry0 < page_h * 0.18 or ry0 > page_h * 0.96:
+            continue
+        if rx1 > page_w + 5.0 or rx0 < -5.0:
+            continue
+        if col_bounds is not None:
+            if not (col_x0 - 15.0 <= rx0 <= col_x0 + 45.0):
+                continue
+        elif rx0 > page_w * 0.45:
+            continue
+        if any(float(tb[1]) - 6.0 <= ry0 <= float(tb[3]) + 6.0 for tb in table_bboxes):
+            continue
+        if any(
+            float(ib[1]) - 4.0 <= ry0 <= float(ib[3]) + 4.0 and rx0 >= float(ib[0]) - 5.0 and rx1 <= float(ib[2]) + 5.0
+            for ib in img_rects
+        ):
+            continue
+
+        has_text_above = False
+        has_small_text_below = False
+        for b in blocks:
+            if b.get("type") != 0:
+                continue
+            bb = b.get("bbox", [0, 0, 0, 0])
+            if col_bounds is not None and (float(bb[2]) < col_bounds[0] - 6.0 or float(bb[0]) > col_bounds[1] + 6.0):
+                continue
+            if float(bb[3]) <= ry0 + 4.0:
+                has_text_above = True
+            elif float(bb[1]) >= ry0 - 4.0:
+                szs = [
+                    float(s.get("size") or 0.0)
+                    for l in b.get("lines", [])
+                    for s in l.get("spans", [])
+                    if (s.get("text") or "").strip()
+                ]
+                if szs and (sum(szs) / len(szs)) <= raw_body_size - 0.95:
+                    has_small_text_below = True
+        if has_text_above and has_small_text_below:
+            candidates.append(ry0)
+
+    return min(candidates) if candidates else None
+
+
+def _is_footnote_sized_block(
+    block: Dict[str, Any],
+    raw_body_size: float,
+    font_role_map: Optional[Dict[str, Any]] = None,
+) -> bool:
+    """Require block font size strictly smaller than actual body size (>= 0.95pt gap) and not user-mapped heading/caption."""
+    sizes = [
+        float(s.get("size") or 0.0)
+        for l in block.get("lines", [])
+        for s in l.get("spans", [])
+        if (s.get("text") or "").strip()
+    ]
+    if not sizes:
+        return False
+    avg_size = sum(sizes) / len(sizes)
+    if avg_size > raw_body_size - 0.95:
+        return False
+    if font_role_map:
+        mapped_role, _, _ = _lookup_block_font_mapping(block.get("lines", []), font_role_map, is_toc_line=False)
+        if mapped_role in {"H1", "H2", "H3", "H4", "圖說", "图说"}:
+            return False
+    return True
+
+
 def _is_vector_footnote_candidate(
     block: Dict[str, Any],
     block_text: str,
@@ -1266,22 +1459,52 @@ def _is_vector_footnote_candidate(
     body_size: float,
     enable_footnotes: bool,
     footnote_blocks: List[Dict[str, Any]],
+    *,
+    raw_body_size: Optional[float] = None,
+    font_role_map: Optional[Dict[str, Any]] = None,
+    fn_rule_y: Optional[float] = None,
+    col_bounds: Optional[Tuple[float, float]] = None,
+    crop_info: Optional[Dict[str, Any]] = None,
 ) -> bool:
     if not enable_footnotes:
         return False
+    eff_body_size = float(raw_body_size if raw_body_size is not None else body_size)
     bbox = block.get("bbox", [0, 0, 0, 0])
-    w = bbox[2] - bbox[0]
-    is_side_margin = (bbox[0] > page_w * 0.88 or bbox[2] < page_w * 0.12) and w < 25
-    sizes = [s.get("size", 0) for l in block.get("lines", []) for s in l.get("spans", [])]
-    avg_size = sum(sizes) / len(sizes) if sizes else 10.0
-    if is_side_margin or bbox[1] < page_h * 0.65 or avg_size >= body_size:
+    c_info = crop_info or {}
+    if _is_outer_side_margin_block(
+        bbox,
+        page_w,
+        col_bounds=col_bounds,
+        crop_left=bool(c_info.get("crop_left", False)),
+        crop_right=bool(c_info.get("crop_right", False)),
+    ):
         return False
+    if not _is_footnote_sized_block(block, eff_body_size, font_role_map=font_role_map):
+        return False
+
+    if fn_rule_y is not None:
+        core_y0 = _block_first_line_core_y0(block)
+        return bool(float(bbox[1]) >= fn_rule_y - 4.0 or core_y0 >= fn_rule_y - 2.5)
+
+    orig_h = float(c_info.get("orig_h", page_h) or page_h or 800.0)
+    crop_y0_off = float(c_info.get("crop_y0_offset", 0.0) or 0.0)
+    orig_y0_ratio = (crop_y0_off + float(bbox[1])) / orig_h
+    if orig_y0_ratio < 0.50:
+        return False
+
     starts_with_fn = bool(_STARTS_WITH_FN_MARKER_RE.match(block_text))
-    if (starts_with_fn or is_strong_citation_text(block_text)) and not _H3_DECIMAL_RE.match(block_text) and not _H2_DECIMAL_RE.match(block_text):
+    if starts_with_fn and not _H3_DECIMAL_RE.match(block_text) and not _H2_DECIMAL_RE.match(block_text):
         return True
-    if footnote_blocks and avg_size < body_size - 0.5:
+    if footnote_blocks:
+        cur_y0 = _block_first_line_core_y0(block)
+        if any(abs(cur_y0 - _block_first_line_core_y0(fb)) <= 6.0 for fb in footnote_blocks):
+            return True
         prev_bbox = footnote_blocks[-1].get("bbox", [0, 0, 0, 0])
-        return bool(bbox[1] >= prev_bbox[1] and abs(bbox[0] - prev_bbox[0]) < 50)
+        col_x0 = col_bounds[0] if col_bounds is not None else float(prev_bbox[0])
+        if float(bbox[1]) >= float(prev_bbox[1]) - 3.0 and (
+            abs(float(bbox[0]) - float(prev_bbox[0])) < 60.0 or abs(float(bbox[0]) - col_x0) < 60.0
+        ):
+            return True
     return False
 
 
@@ -1295,10 +1518,25 @@ def _partition_page_blocks(
     table_bboxes: List[Any],
     audit_data: Dict[str, Any],
     is_cropped: bool = False,
+    *,
+    raw_body_size: Optional[float] = None,
+    font_role_map: Optional[Dict[str, Any]] = None,
+    fn_rule_y: Optional[float] = None,
+    col_bounds: Optional[Tuple[float, float]] = None,
+    crop_info: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     body_blocks: List[Dict[str, Any]] = []
     footnote_blocks: List[Dict[str, Any]] = []
     figure_blocks: List[Dict[str, Any]] = []
+
+    c_info = crop_info or {}
+    crop_top = bool(c_info.get("crop_top", False))
+    crop_bottom = bool(c_info.get("crop_bottom", False))
+    crop_left = bool(c_info.get("crop_left", False))
+    crop_right = bool(c_info.get("crop_right", False))
+    eff_col_bounds = col_bounds if col_bounds is not None else _estimate_body_column_x_bounds(
+        blocks, page_w, page_h=page_h, is_cropped=is_cropped
+    )
 
     for b in blocks:
         block_type = b.get("type")
@@ -1308,7 +1546,10 @@ def _partition_page_blocks(
                 cy_img = (float(bbox_img[1]) + float(bbox_img[3])) * 0.5
                 if cy_img < 0.0 or cy_img > page_h:
                     continue
-            is_hf = strip_headers_heuristic and (is_page_header(b, page_h, page_w) or is_page_footer(b, page_h))
+            is_hf = strip_headers_heuristic and (
+                (not crop_top and is_page_header(b, page_h, page_w))
+                or (not crop_bottom and is_page_footer(b, page_h))
+            )
             if not is_hf and not (table_bboxes and _block_overlaps_any_table(table_bboxes, bbox_img)):
                 figure_blocks.append(b)
             continue
@@ -1323,17 +1564,32 @@ def _partition_page_blocks(
             cx = (float(bbox[0]) + float(bbox[2])) * 0.5
             if cy < 0.0 or cy > page_h or cx < 0.0 or cx > page_w:
                 continue
-        if (bbox[0] > page_w * 0.88 or bbox[2] < page_w * 0.12) and (bbox[2] - bbox[0]) < 25:
+        if _is_outer_side_margin_block(
+            bbox, page_w, col_bounds=eff_col_bounds, crop_left=crop_left, crop_right=crop_right
+        ):
             continue
-        if strip_headers_heuristic and is_page_header(b, page_h, page_w):
+        if strip_headers_heuristic and not crop_top and is_page_header(b, page_h, page_w):
             audit_data["headers_removed"] += 1
             continue
-        if strip_headers_heuristic and is_page_footer(b, page_h):
+        if strip_headers_heuristic and not crop_bottom and is_page_footer(b, page_h):
             audit_data["footers_removed"] += 1
             continue
         if table_bboxes and _block_overlaps_any_table(table_bboxes, bbox):
             continue
-        if _is_vector_footnote_candidate(b, block_text, page_w, page_h, body_size, enable_footnotes, footnote_blocks):
+        if _is_vector_footnote_candidate(
+            b,
+            block_text,
+            page_w,
+            page_h,
+            body_size,
+            enable_footnotes,
+            footnote_blocks,
+            raw_body_size=raw_body_size,
+            font_role_map=font_role_map,
+            fn_rule_y=fn_rule_y,
+            col_bounds=eff_col_bounds,
+            crop_info=c_info,
+        ):
             footnote_blocks.append(b)
         else:
             body_blocks.append(b)
@@ -1341,9 +1597,15 @@ def _partition_page_blocks(
     return body_blocks, footnote_blocks, figure_blocks
 
 
-def _split_footnote_block_into_parts(fb_text: str) -> List[str]:
+def _split_footnote_block_into_parts(
+    fb_text: str,
+    active_family: Optional[str] = None,
+    body_texts: Optional[Sequence[str]] = None,
+) -> Tuple[List[str], Optional[str]]:
     raw_matches = list(_FN_MARKER_SPLIT_RE.finditer(fb_text))
-    valid_matches = [m for m in raw_matches if is_valid_footnote_split_match(fb_text, m)]
+    valid_matches, new_family = filter_footnote_split_matches(
+        fb_text, raw_matches, active_family=active_family, body_texts=body_texts
+    )
     parts: List[str] = []
     last_end = 0
     for m in valid_matches:
@@ -1351,32 +1613,47 @@ def _split_footnote_block_into_parts(fb_text: str) -> List[str]:
         parts.append(m.group(0))
         last_end = m.end()
     parts.append(fb_text[last_end:])
-    return parts
+    return parts, new_family
 
 
-def _consume_footnote_prefix(prefix: str, current_fn_entry: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    if _STARTS_WITH_FN_MARKER_RE.match(prefix) or not prefix.strip():
+def _consume_footnote_prefix(
+    prefix: str,
+    current_fn_entry: Optional[Dict[str, Any]],
+    fb: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    if not prefix.strip():
         return current_fn_entry
     if re.match(r'^(?:注[释釋]?|脚[注釋]?|参考[文献獻]|References?|NOTES?)[:：]?\s*$', prefix.strip(), re.I):
         return current_fn_entry
-    if current_fn_entry:
+    if current_fn_entry is not None:
         sep = " " if current_fn_entry["content"] else ""
         current_fn_entry["content"] = str(current_fn_entry["content"]) + sep + prefix.strip()
+        if fb is not None:
+            current_fn_entry.setdefault("source_blocks", []).append(fb)
         return current_fn_entry
-    return {"id": 1, "marker": "", "content": prefix.strip()}
+    entry: Dict[str, Any] = {"id": 1, "marker": "", "content": prefix.strip()}
+    if fb is not None:
+        entry["source_blocks"] = [fb]
+    return entry
 
 
-def _parse_page_footnotes_from_blocks(footnote_blocks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _parse_page_footnotes_from_blocks(
+    footnote_blocks: List[Dict[str, Any]],
+    body_texts: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
     page_footnotes: List[Dict[str, Any]] = []
     current_fn_entry: Optional[Dict[str, Any]] = None
+    active_family: Optional[str] = None
     sorted_blocks = _sort_blocks_by_row_and_x(footnote_blocks, y_tol=5.0)
 
     for fb in sorted_blocks:
         fb_text = "".join(s.get("text", "") for l in fb.get("lines", []) for s in l.get("spans", [])).strip()
         if not fb_text:
             continue
-        parts = _split_footnote_block_into_parts(fb_text)
-        current_fn_entry = _consume_footnote_prefix(parts[0], current_fn_entry)
+        parts, active_family = _split_footnote_block_into_parts(
+            fb_text, active_family=active_family, body_texts=body_texts
+        )
+        current_fn_entry = _consume_footnote_prefix(parts[0], current_fn_entry, fb=fb)
 
         for i in range(1, len(parts), 2):
             marker_str = parts[i].strip()
@@ -1386,10 +1663,11 @@ def _parse_page_footnotes_from_blocks(footnote_blocks: List[Dict[str, Any]]) -> 
             if current_fn_entry and is_citation_continuation_marker(marker_str, num, prev_content):
                 sep = "" if prev_content.endswith((":", "：", ";", "；")) else " "
                 current_fn_entry["content"] = (prev_content + sep + marker_str + (" " + content_str if content_str else "")).strip()
+                current_fn_entry.setdefault("source_blocks", []).append(fb)
                 continue
             if current_fn_entry:
                 page_footnotes.append(current_fn_entry)
-            current_fn_entry = {"id": num, "marker": marker_str, "content": content_str}
+            current_fn_entry = {"id": num, "marker": marker_str, "content": content_str, "source_blocks": [fb]}
 
     if current_fn_entry:
         page_footnotes.append(current_fn_entry)
@@ -3212,7 +3490,9 @@ def _finalize_page_footnotes(
         if not fn.get("matched", False):
             if page_paragraphs:
                 new_p, replaced = try_replace_alpha_fallback(page_paragraphs[-1], fn_id, fn_tag)
-                page_paragraphs[-1] = new_p if replaced else (page_paragraphs[-1] + fn_tag)
+                page_paragraphs[-1] = (
+                    new_p if replaced else append_footnote_tag_inside_markdown_block(page_paragraphs[-1], fn_tag)
+                )
             else:
                 page_paragraphs.append(fn_tag)
             audit_data["footnotes_fallback"] += 1
@@ -3477,7 +3757,9 @@ def _extract_para_md_plain_text(md_text: str) -> str:
     return _CUSTOM_STYLE_ATTR_TAIL_RE.sub("", inner).strip()
 
 
-def _is_margin_running_footer_record(rec: Dict[str, Any], page_h: float) -> bool:
+def _is_margin_running_footer_record(
+    rec: Dict[str, Any], page_h: float, crop_bottom: bool = False
+) -> bool:
     if rec.get("type") not in ("paragraph", "heading"):
         return False
     txt = _extract_layout_record_plain_text(rec)
@@ -3485,6 +3767,8 @@ def _is_margin_running_footer_record(rec: Dict[str, Any], page_h: float) -> bool
         return False
     if is_standalone_page_number_text is not None and is_standalone_page_number_text(txt):
         return True
+    if crop_bottom:
+        return False
     bbox = rec.get("bbox")
     if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
         return False
@@ -3498,6 +3782,7 @@ def _is_margin_running_header_record(
     page_h: float,
     body_size: float,
     has_xu_biao_after: bool,
+    crop_top: bool = False,
 ) -> bool:
     if rec.get("type") not in ("paragraph", "heading"):
         return False
@@ -3506,6 +3791,8 @@ def _is_margin_running_header_record(
         return False
     if is_standalone_page_number_text is not None and is_standalone_page_number_text(txt):
         return True
+    if crop_top:
+        return False
     bbox = rec.get("bbox")
     if not isinstance(bbox, (list, tuple)) or len(bbox) < 4:
         return False
@@ -3540,7 +3827,8 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
                 probe_idx -= 1
                 continue
             cand_h = float(cand.get("page_h", 800.0))
-            if all(_is_margin_running_footer_record(r, cand_h) for r in cand["records"]):
+            cand_cb = bool(cand.get("crop_bottom", False))
+            if all(_is_margin_running_footer_record(r, cand_h, crop_bottom=cand_cb) for r in cand["records"]):
                 skipped_footer_snaps.append(cand)
                 probe_idx -= 1
                 continue
@@ -3553,6 +3841,7 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
 
         prev_records = prev_snap["records"]
         prev_page_h = float(prev_snap.get("page_h", 800.0))
+        prev_cb = bool(prev_snap.get("crop_bottom", False))
         prev_tbl_rec_idx: Optional[int] = None
         prev_trailing_footer_texts: List[str] = []
         for r_i in range(len(prev_records) - 1, -1, -1):
@@ -3560,7 +3849,7 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
             if rec.get("type") == "table":
                 prev_tbl_rec_idx = r_i
                 break
-            if _is_margin_running_footer_record(rec, prev_page_h):
+            if _is_margin_running_footer_record(rec, prev_page_h, crop_bottom=prev_cb):
                 prev_trailing_footer_texts.append(_extract_layout_record_plain_text(rec))
                 continue
             break
@@ -3599,7 +3888,13 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
                     and next_rec.get("type") in ("paragraph", "heading")
                     and is_continuation_table_marker(_extract_layout_record_plain_text(next_rec))
                 )
-                if _is_margin_running_header_record(rec, curr_page_h, curr_body_size, has_xu_biao_next):
+                if _is_margin_running_header_record(
+                    rec,
+                    curr_page_h,
+                    curr_body_size,
+                    has_xu_biao_next,
+                    crop_top=bool(curr_snap.get("crop_top", False)),
+                ):
                     margin_hdr_rec_indices.append(r_i)
                     allowed_leading_plain_texts.append(txt_probe)
                     if len(margin_hdr_rec_indices) > 2:
@@ -3694,6 +3989,89 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
             curr_records.pop(r_i)
 
 
+def _resolve_page_footnotes_and_restore(
+    body_blocks: List[Dict[str, Any]],
+    footnote_blocks: List[Dict[str, Any]],
+    enable_footnotes: bool,
+    fn_rule_y: Optional[float],
+    open_footnote_ctx: Optional[List[Optional[Dict[str, Any]]]],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
+    """
+    Resolve parsed footnote candidates against body callouts:
+    - Merge unmarked continuation below separator rule into previous page's open footnote.
+    - Verify each marked footnote against body callouts (allow explicit marker below separator rule as safe fallback).
+    - Restore unverified or unmarked candidate blocks back to body_blocks in reading order.
+    """
+    if not enable_footnotes or not footnote_blocks:
+        return body_blocks, [], False
+
+    body_texts = [
+        "".join(s.get("text", "") for l in bb.get("lines", []) for s in l.get("spans", [])).strip()
+        for bb in body_blocks
+    ]
+    raw_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks, body_texts=body_texts)
+    continued_prev = False
+    consumed_continuation_ids: Set[int] = set()
+
+    if (
+        fn_rule_y is not None
+        and raw_footnotes
+        and not str(raw_footnotes[0].get("marker", "")).strip()
+        and open_footnote_ctx is not None
+        and open_footnote_ctx[0] is not None
+    ):
+        cont_fn = raw_footnotes.pop(0)
+        consumed_continuation_ids.update(id(b) for b in cont_fn.get("source_blocks", []))
+        cont_text = str(cont_fn.get("content", "")).strip()
+        if cont_text:
+            ctx = open_footnote_ctx[0]
+            prev_snap = ctx["snap"]
+            prev_tag = ctx["fn_tag"]
+            prefix_tag = f"{prev_tag}: "
+            for p_i in range(len(prev_snap["paragraphs"]) - 1, -1, -1):
+                if prev_snap["paragraphs"][p_i].startswith(prefix_tag):
+                    prev_snap["paragraphs"][p_i] = prev_snap["paragraphs"][p_i].rstrip() + " " + cont_text
+                    break
+            for r_i in range(len(prev_snap["records"]) - 1, -1, -1):
+                rec = prev_snap["records"][r_i]
+                if rec.get("type") == "footnote" and rec.get("tag") == prev_tag:
+                    rec["content"] = (str(rec.get("content", "")).rstrip() + " " + cont_text).strip()
+                    break
+            continued_prev = True
+
+    verified_footnotes: List[Dict[str, Any]] = []
+    unverified_entries: List[Dict[str, Any]] = []
+
+    for fn in raw_footnotes:
+        m_str = str(fn.get("marker", "")).strip()
+        fn_id = fn.get("id")
+        if not m_str:
+            unverified_entries.append(fn)
+            continue
+        if has_body_callout_for_footnote(body_texts, m_str, int(fn_id) if fn_id is not None else 1):
+            verified_footnotes.append(fn)
+        elif fn_rule_y is not None:
+            verified_footnotes.append(fn)
+        else:
+            unverified_entries.append(fn)
+
+    if unverified_entries:
+        consumed_ids = {id(b) for fn in verified_footnotes for b in fn.get("source_blocks", [])}
+        consumed_ids.update(consumed_continuation_ids)
+        restored_seen: Set[int] = set()
+        restored_blocks: List[Dict[str, Any]] = []
+        for fn in unverified_entries:
+            for b in fn.get("source_blocks", []):
+                bid = id(b)
+                if bid not in consumed_ids and bid not in restored_seen:
+                    restored_seen.add(bid)
+                    restored_blocks.append(b)
+        if restored_blocks:
+            body_blocks = _sort_blocks_by_row_and_x(list(body_blocks) + restored_blocks, y_tol=5.0)
+
+    return body_blocks, verified_footnotes, continued_prev
+
+
 def _process_single_pdf_page_layout(
     page: Any,
     page_num: int,
@@ -3718,6 +4096,8 @@ def _process_single_pdf_page_layout(
     preserve_inline_formatting: bool = False,
     inline_style_mapping: Optional[Dict[str, Any]] = None,
     template_style_names: Optional[Set[str]] = None,
+    raw_body_size: Optional[float] = None,
+    open_footnote_ctx: Optional[List[Optional[Dict[str, Any]]]] = None,
 ) -> None:
     page_h = page.rect.height
     page_w = page.rect.width
@@ -3727,20 +4107,35 @@ def _process_single_pdf_page_layout(
     page_tables = _detect_bordered_page_tables(page, page_w, page_h, table_bboxes)
     reconstructed_tables = _detect_three_line_tables(page, blocks, table_bboxes)
 
-    try:
-        is_cropped = (
-            getattr(page, "cropbox", None) is not None
-            and getattr(page, "mediabox", None) is not None
-            and page.cropbox != page.mediabox
-        )
-    except Exception:
-        is_cropped = False
+    crop_info = _get_page_crop_info(page)
+    is_cropped = bool(crop_info["is_cropped"])
+    eff_raw_body_size = float(raw_body_size if raw_body_size is not None else body_size)
+    col_bounds = _estimate_body_column_x_bounds(blocks, page_w, page_h=page_h, is_cropped=is_cropped)
+    fn_rule_y = (
+        _detect_footnote_separator_y(page, blocks, col_bounds, page_w, page_h, table_bboxes, eff_raw_body_size)
+        if enable_footnotes
+        else None
+    )
 
     body_blocks, footnote_blocks, figure_blocks = _partition_page_blocks(
-        blocks, page_w, page_h, body_size, enable_footnotes, strip_headers_heuristic, table_bboxes, audit_data,
+        blocks,
+        page_w,
+        page_h,
+        body_size,
+        enable_footnotes,
+        strip_headers_heuristic,
+        table_bboxes,
+        audit_data,
         is_cropped=is_cropped,
+        raw_body_size=eff_raw_body_size,
+        font_role_map=font_role_map,
+        fn_rule_y=fn_rule_y,
+        col_bounds=col_bounds,
+        crop_info=crop_info,
     )
-    page_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks)
+    body_blocks, page_footnotes, continued_prev = _resolve_page_footnotes_and_restore(
+        body_blocks, footnote_blocks, enable_footnotes, fn_rule_y, open_footnote_ctx
+    )
     if enable_footnotes and page_footnotes:
         body_blocks = _attach_detached_superscript_footnotes(body_blocks, body_size, page_footnotes)
     body_blocks = _stitch_body_lines_into_blocks(body_blocks, body_size)
@@ -3814,13 +4209,26 @@ def _process_single_pdf_page_layout(
             "base_x0": snap_base_x0,
             "max_x1": snap_max_x1,
             "body_size": body_size,
+            "crop_top": bool(crop_info["crop_top"]),
+            "crop_bottom": bool(crop_info["crop_bottom"]),
             "paragraphs": page_paragraphs,
             "records": page_records,
         })
+        if open_footnote_ctx is not None:
+            if page_footnotes:
+                last_fn_tag = f"[^p{page_num}_{page_footnotes[-1]['id']}]"
+                open_footnote_ctx[0] = {
+                    "snap": page_snapshots[-1],
+                    "fn_tag": last_fn_tag,
+                }
+            elif not continued_prev:
+                open_footnote_ctx[0] = None
     else:
         layout_records.extend(page_records)
         if page_paragraphs:
             final_md_pages.append("\n\n".join(page_paragraphs))
+        if open_footnote_ctx is not None and not continued_prev:
+            open_footnote_ctx[0] = None
 
 
 def _detect_front_matter_page_indices(doc: fitz.Document) -> Set[int]:
@@ -3939,6 +4347,7 @@ def _parse_pdf_layout_flow(
 
     doc_profile = build_document_profile(doc)
     body_size = doc_profile.get("body_size", 10.5)
+    raw_body_size = float(doc_profile.get("raw_body_size", body_size) or body_size)
     body_font = doc_profile.get("body_font", "")
     toc_index = doc_profile.get("toc_index", {})
     toc_page_offset = [0 if doc_profile.get("is_native_toc") else None]
@@ -3957,6 +4366,7 @@ def _parse_pdf_layout_flow(
     layout_records: List[Dict[str, Any]] = []
     para_metas_by_id: Dict[int, Dict[str, Any]] = {}
     page_snapshots: List[Dict[str, Any]] = []
+    open_footnote_ctx: List[Optional[Dict[str, Any]]] = [None]
 
     start_page_idx = max(0, page_range[0] - 1) if page_range else 0
     end_page_idx = min(total_pages, page_range[1]) if page_range else total_pages
@@ -3977,6 +4387,8 @@ def _parse_pdf_layout_flow(
             preserve_inline_formatting=preserve_inline_formatting,
             inline_style_mapping=inline_style_mapping,
             template_style_names=template_style_names,
+            raw_body_size=raw_body_size,
+            open_footnote_ctx=open_footnote_ctx,
         )
 
     _merge_cross_page_layout_tables(page_snapshots)
