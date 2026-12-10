@@ -151,9 +151,13 @@ async def lifespan(app_instance: FastAPI):
 
     try:
         import threading
-        from src.scripts.model_manager import ensure_model_ready
+        from src.scripts.model_manager import ensure_manifest_models, ensure_model_ready
 
-        threading.Thread(target=ensure_model_ready, daemon=True, name="ModelInitThread").start()
+        def _prepare_all_models() -> None:
+            ensure_model_ready()
+            ensure_manifest_models(startup_only=True)
+
+        threading.Thread(target=_prepare_all_models, daemon=True, name="ModelInitThread").start()
     except Exception as e:
         print(f"[Startup Warning] Model background preparation failed: {e}")
 

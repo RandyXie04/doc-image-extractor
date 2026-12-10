@@ -934,6 +934,7 @@
       .ls-workbench .btn-xs,
       .ls-main-tab,
       .ls-symbol-btn,
+      .ls-select-compact,
       .ls-dialog .btn-xs {
         min-height: 44px;
       }
@@ -964,14 +965,14 @@
       <div class="ls-head-bar">
         <h1>LaTeX 公式工坊</h1>
         <div class="ls-head-actions">
-          <button id="btnOpenApiModal" type="button" class="btn btn-sm btn-xs ls-btn-warning">
+          <button id="btnOpenApiModal" type="button" class="btn btn-secondary btn-sm btn-xs">
             <svg class="ls-icon ls-icon-sm" viewBox="0 0 24 24" aria-hidden="true">
               <path
                 d="m21 2-2 2m-1.5 1.5L14 9l-1.5-1.5L11 9l-1.5-1.5L8 9l-1.5-1.5L5 9l-1.5-1.5L2 9l2 2 1.5-1.5L7 11l1.5-1.5L10 11l1.5-1.5L13 11l1.5-1.5 5.5 5.5 2-2z" />
               <circle cx="7.5" cy="15.5" r="5.5" />
             </svg>
-            <span id="apiStatusLabel">設定 API Key</span>
-            <span id="apiStatusDot" class="ls-status-dot" aria-hidden="true"></span>
+            <span id="apiStatusLabel">本機 ONNX 就緒 (免 Key)</span>
+            <span id="apiStatusDot" class="ls-status-dot is-ready" aria-hidden="true"></span>
           </button>
 
           <button id="btnLoadSampleMenu" type="button" class="btn btn-secondary btn-sm btn-xs">
@@ -1002,10 +1003,16 @@
       </div>
     </header>
 
-    <!-- Inline Quick API Key Bar -->
-    <section id="quickApiBar" class="ls-api-bar" aria-label="AI 模型與金鑰快速設定">
+    <!-- Inline Dual Engine & Quick API Key Bar -->
+    <section id="quickApiBar" class="ls-api-bar" aria-label="識圖引擎與 AI 金鑰快速設定">
       <div class="ls-api-bar-row">
         <div class="ls-api-controls">
+          <label for="ocrEngineSelect" class="ls-sr-only">識圖引擎</label>
+          <select id="ocrEngineSelect" class="ls-select-compact" aria-label="選擇圖片公式識別引擎">
+            <option value="local_onnx" selected>識圖引擎：本機免費 ONNX (免 Token)</option>
+            <option value="cloud_api">識圖引擎：雲端 API Key</option>
+          </select>
+
           <label for="quickProviderSelect" class="ls-sr-only">AI 供應商</label>
           <select id="quickProviderSelect" class="ls-select-compact" aria-label="選擇 AI 供應商">
             <option value="gemini">Google Gemini</option>
@@ -1016,11 +1023,9 @@
 
           <label for="quickModelSelect" class="ls-sr-only">模型</label>
           <select id="quickModelSelect" class="ls-select-compact ls-mono" aria-label="選擇模型">
-            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            <option value="gemini-4-hydrogen">gemini-4-hydrogen</option>
+            <option value="gemini-4-neon">gemini-4-neon</option>
             <option value="gemini-4-argon">gemini-4-argon</option>
-            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-            <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-            <option value="gemini-2.0-flash">gemini-2.0-flash</option>
           </select>
 
           <div class="ls-input-key-wrap">
@@ -1162,7 +1167,7 @@
                       <path
                         d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z" />
                     </svg>
-                    <span id="analyzeBtnText">開始 AI 圖片公式識別</span>
+                    <span id="analyzeBtnText">開始本機免費公式識別</span>
                   </button>
                   <div id="ocrStatusBanner" class="ls-truncate ls-status-note" role="status" aria-live="polite" hidden></div>
                 </div>
@@ -1466,16 +1471,14 @@
 
       <div class="ls-dialog-field">
         <label for="modalModelInput">模型名稱 (Model ID)</label>
-        <input id="modalModelInput" type="text" value="gemini-3.8-flash" class="input ls-mono" />
+        <input id="modalModelInput" type="text" value="gemini-4-hydrogen" class="input ls-mono" />
         <div id="modalModelQuickChips" class="ls-row-wrap" style="padding-top: 2px;">
-          <button type="button" data-quick-model="gemini-3.8-flash"
-            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-3.8-flash</button>
+          <button type="button" data-quick-model="gemini-4-hydrogen"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-4-hydrogen</button>
+          <button type="button" data-quick-model="gemini-4-neon"
+            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-4-neon</button>
           <button type="button" data-quick-model="gemini-4-argon"
             class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-4-argon</button>
-          <button type="button" data-quick-model="gemini-2.5-flash"
-            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-2.5-flash</button>
-          <button type="button" data-quick-model="gemini-2.5-pro"
-            class="modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono">gemini-2.5-pro</button>
         </div>
       </div>
 
@@ -1579,22 +1582,22 @@ Rules:
       gemini: {
         name: 'Google Gemini',
         endpoint: 'https://generativelanguage.googleapis.com/v1beta',
-        models: ['gemini-3.8-flash', 'gemini-4-argon', 'gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash']
+        models: ['gemini-4-hydrogen', 'gemini-4-neon', 'gemini-4-argon']
       },
       openai: {
         name: 'OpenAI',
         endpoint: 'https://api.openai.com/v1/chat/completions',
-        models: ['gpt-4o', 'gpt-4o-mini', 'o1']
+        models: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']
       },
       anthropic: {
         name: 'Anthropic Claude',
         endpoint: 'https://api.anthropic.com/v1/messages',
-        models: ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest']
+        models: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']
       },
       custom: {
         name: 'OpenAI 相容端點',
         endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-        models: ['google/gemini-3.8-flash', 'google/gemini-4-argon', 'google/gemini-2.5-flash', 'openai/gpt-4o-mini', 'qwen/qwen2.5-vl-72b-instruct']
+        models: ['google/gemini-4-hydrogen', 'openai/gpt-6.2-sol', 'anthropic/claude-sonnet-5-5']
       }
     };
 
@@ -1723,8 +1726,9 @@ Rules:
     ];
 
     const state = {
+      ocrEngine: 'local_onnx',
       provider: 'gemini',
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       apiKey: '',
       endpoint: 'https://generativelanguage.googleapis.com/v1beta',
       systemPrompt: DEFAULT_SYSTEM_PROMPT,
@@ -3073,14 +3077,101 @@ Rules:
         .trim();
     }
 
+    function dataUrlToBlob(dataUrl, fallbackMime = 'image/png') {
+      const commaIdx = (dataUrl || '').indexOf(',');
+      if (commaIdx === -1) {
+        throw new Error('無效的圖片資料格式');
+      }
+      const header = dataUrl.slice(0, commaIdx);
+      const b64 = dataUrl.slice(commaIdx + 1);
+      const mimeMatch = header.match(/^data:([^;]+);base64/i);
+      const mime = (mimeMatch && mimeMatch[1]) || fallbackMime || 'image/png';
+      const binStr = atob(b64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      return new Blob([bytes], { type: mime });
+    }
+
+    async function prepareCurrentImageForInference() {
+      const srcDataUrl = state.currentImageBase64;
+      const rotation = ((state.imageRotation % 360) + 360) % 360;
+      const inverted = Boolean(state.imageInverted);
+
+      if (rotation === 0 && !inverted && srcDataUrl) {
+        const blob = dataUrlToBlob(srcDataUrl, state.currentImageMime);
+        return {
+          blob,
+          dataUrl: srcDataUrl,
+          mime: state.currentImageMime || blob.type || 'image/png'
+        };
+      }
+
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          const w = img.naturalWidth || img.width || 680;
+          const h = img.naturalHeight || img.height || 220;
+          const swap = rotation === 90 || rotation === 270;
+          const canvas = document.createElement('canvas');
+          canvas.width = swap ? h : w;
+          canvas.height = swap ? w : h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.save();
+          ctx.translate(canvas.width / 2, canvas.height / 2);
+          ctx.rotate((rotation * Math.PI) / 180);
+          if (inverted) ctx.filter = 'invert(1)';
+          ctx.drawImage(img, -w / 2, -h / 2);
+          ctx.restore();
+
+          const dataUrl = canvas.toDataURL('image/png');
+          canvas.toBlob(blob => {
+            if (!blob) {
+              reject(new Error('影像轉換失敗'));
+              return;
+            }
+            resolve({ blob, dataUrl, mime: 'image/png' });
+          }, 'image/png');
+        };
+        img.onerror = () => reject(new Error('無法載入目前預覽圖片'));
+        img.src = srcDataUrl;
+      });
+    }
+
+    async function callLocalMfrOnnx(imageBlob) {
+      const formData = new FormData();
+      const filename = document.getElementById('ocrImageMeta')?.textContent?.trim() || 'formula.png';
+      formData.append('file', imageBlob, filename);
+
+      const res = await fetch('/api/latex_studio/recognize', {
+        method: 'POST',
+        body: formData
+      });
+      if (!res.ok) {
+        let detail = '';
+        try {
+          const errJson = await res.json();
+          detail = errJson?.detail || '';
+        } catch {
+          detail = (await res.text()).slice(0, 160);
+        }
+        throw new Error(detail || `本機 ONNX 識別錯誤 (${res.status})`);
+      }
+      return await res.json();
+    }
+
     async function analyzeCurrentImage() {
       if (!state.currentImageBase64) {
         showToast('請先選擇或貼上公式圖片', 'warning');
         return;
       }
-      if (state.currentSampleKey && !state.apiKey.trim()) {
+      const isLocal = state.ocrEngine === 'local_onnx';
+      if (state.currentSampleKey && (isLocal || !state.apiKey.trim())) {
         loadSampleFormula(state.currentSampleKey, true);
-        showToast('已載入範例公式 LaTeX', 'success');
+        showToast('已載入範例公式 LaTeX（上傳或貼上截圖即可進行實機識別）', 'success');
         return;
       }
 
@@ -3088,17 +3179,33 @@ Rules:
       const btnText = document.getElementById('analyzeBtnText');
       const banner = document.getElementById('ocrStatusBanner');
       btn.disabled = true;
-      btnText.textContent = 'AI 識別中...';
-      banner.textContent = '正在呼叫視覺模型解析公式...';
+      btnText.textContent = isLocal ? '本機 ONNX 識別中...' : '雲端 AI 識別中...';
+      banner.textContent = isLocal
+        ? '正在透過本機 pdf_extract_mfr.onnx 解析公式（免 Token）...'
+        : '正在呼叫雲端視覺模型解析公式...';
       banner.hidden = false;
 
       try {
-        const raw = await callAiModel({
-          prompt: 'Extract the mathematical formula in this image into raw LaTeX code without surrounding $ or code fences.',
-          imageBase64: state.currentImageBase64,
-          imageMime: state.currentImageMime
-        });
-        const cleaned = cleanMarkdownCodeFence(raw);
+        const prepared = await prepareCurrentImageForInference();
+        let cleaned = '';
+        let historyTitle = 'OCR 圖片識別';
+        let statusMsg = '識別完成';
+
+        if (isLocal) {
+          const result = await callLocalMfrOnnx(prepared.blob);
+          cleaned = cleanMarkdownCodeFence(result.latex || '');
+          historyTitle = '本機 ONNX 識別';
+          statusMsg = `識別完成 (${result.active_provider || 'ONNX'} · ${Math.round(result.elapsed_ms || 0)} ms)`;
+        } else {
+          const raw = await callAiModel({
+            prompt: 'Extract the mathematical formula in this image into raw LaTeX code without surrounding $ or code fences.',
+            imageBase64: prepared.dataUrl,
+            imageMime: prepared.mime
+          });
+          cleaned = cleanMarkdownCodeFence(raw);
+          historyTitle = `雲端 AI 識別 (${state.model})`;
+        }
+
         if (cleaned) {
           const ta = document.getElementById('latexInput');
           pushUndoState(ta.value);
@@ -3109,12 +3216,12 @@ Rules:
           updateAllOutputs();
           state.history.unshift({
             id: 'h_' + Date.now(),
-            title: 'OCR 圖片識別',
+            title: historyTitle,
             latex: cleaned,
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
           });
           renderHistoryList();
-          banner.textContent = '識別完成';
+          banner.textContent = statusMsg;
           showToast('公式識別成功', 'success');
         } else {
           throw new Error('模型未回傳有效內容');
@@ -3124,11 +3231,31 @@ Rules:
         showToast(err.message, 'error');
       } finally {
         btn.disabled = false;
-        btnText.textContent = '開始 AI 圖片公式識別';
+        btnText.textContent = state.ocrEngine === 'local_onnx' ? '開始本機免費公式識別' : '開始雲端 AI 公式識別';
       }
     }
 
+    function renderModalQuickModelChips(provider) {
+      const container = document.getElementById('modalModelQuickChips');
+      if (!container) return;
+      const models = PROVIDER_PRESETS[provider]?.models || [];
+      container.innerHTML = '';
+      models.forEach(m => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.dataset.quickModel = m;
+        chip.className = 'modal-model-chip btn btn-secondary btn-sm btn-xs ls-mono';
+        chip.textContent = m;
+        chip.addEventListener('click', () => {
+          document.getElementById('modalModelInput').value = m;
+        });
+        container.appendChild(chip);
+      });
+    }
+
     function syncApiUiFromState() {
+      const engineSelect = document.getElementById('ocrEngineSelect');
+      if (engineSelect) engineSelect.value = state.ocrEngine;
       document.getElementById('quickProviderSelect').value = state.provider;
       document.getElementById('modalProviderSelect').value = state.provider;
 
@@ -3143,6 +3270,7 @@ Rules:
         quickModelSel.appendChild(opt);
       });
       quickModelSel.value = state.model;
+      renderModalQuickModelChips(state.provider);
 
       document.getElementById('quickApiKeyInput').value = state.apiKey;
       document.getElementById('modalApiKeyInput').value = state.apiKey;
@@ -3150,11 +3278,20 @@ Rules:
       document.getElementById('modalModelInput').value = state.model;
       document.getElementById('modalSystemPrompt').value = state.systemPrompt;
 
+      const analyzeBtnText = document.getElementById('analyzeBtnText');
+      if (analyzeBtnText) {
+        analyzeBtnText.textContent = state.ocrEngine === 'local_onnx' ? '開始本機免費公式識別' : '開始雲端 AI 公式識別';
+      }
+
       const hasKey = Boolean(state.apiKey && state.apiKey.trim());
       const statusLabel = document.getElementById('apiStatusLabel');
       const statusDot = document.getElementById('apiStatusDot');
       const openBtn = document.getElementById('btnOpenApiModal');
-      if (hasKey) {
+      if (state.ocrEngine === 'local_onnx') {
+        statusLabel.textContent = hasKey ? '本機 ONNX 就緒 · API 已設定' : '本機 ONNX 就緒 (免 Key)';
+        statusDot.classList.add('is-ready');
+        openBtn.className = 'btn btn-secondary btn-sm btn-xs';
+      } else if (hasKey) {
         statusLabel.textContent = `API 已就緒 (${PROVIDER_PRESETS[state.provider]?.name || state.provider})`;
         statusDot.classList.add('is-ready');
         openBtn.className = 'btn btn-secondary btn-sm btn-xs';
@@ -3532,6 +3669,11 @@ Rules:
 
       document.getElementById('btnAnalyzeImage').addEventListener('click', analyzeCurrentImage);
 
+      document.getElementById('ocrEngineSelect').addEventListener('change', e => {
+        state.ocrEngine = e.target.value === 'cloud_api' ? 'cloud_api' : 'local_onnx';
+        syncApiUiFromState();
+      });
+
       document.getElementById('quickProviderSelect').addEventListener('change', e => {
         state.provider = e.target.value;
         state.endpoint = PROVIDER_PRESETS[state.provider]?.endpoint || state.endpoint;
@@ -3591,11 +3733,7 @@ Rules:
         const p = e.target.value;
         document.getElementById('modalEndpointInput').value = PROVIDER_PRESETS[p]?.endpoint || '';
         document.getElementById('modalModelInput').value = PROVIDER_PRESETS[p]?.models?.[0] || '';
-      });
-      document.querySelectorAll('.modal-model-chip').forEach(chip => {
-        chip.addEventListener('click', () => {
-          document.getElementById('modalModelInput').value = chip.dataset.quickModel;
-        });
+        renderModalQuickModelChips(p);
       });
       document.getElementById('btnToggleModalKeyMask').addEventListener('click', e => {
         const inp = document.getElementById('modalApiKeyInput');

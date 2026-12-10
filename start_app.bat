@@ -72,7 +72,7 @@ if "%SKIP_MODEL_DOWNLOAD%"=="1" goto :INIT_LOOP
 
 call :CHECK_ALL_MODELS
 if "%MISSING_COUNT%"=="0" (
-    echo [Model Check] All 4 required models are present.
+    echo [Model Check] All 5 required models are present.
     goto :INIT_LOOP
 )
 
@@ -150,6 +150,7 @@ REM ========================================================
 :CHECK_ALL_MODELS
 set "MISSING_COUNT=0"
 call :CHECK_MODEL "models\pdf_extract_mfd.onnx" "Formula Stage 1 ONNX"
+call :CHECK_MODEL "models\pdf_extract_mfr.onnx" "LaTeX Studio Local MFR ONNX"
 call :CHECK_MODEL "models\surya_det3\model.safetensors" "OCR Phase A text-line detection"
 call :CHECK_MODEL "models\surya_rec2\model.safetensors" "Formula Stage 3 + OCR Phase B recognition"
 call :CHECK_MODEL "models\surya_layout0\model.safetensors" "OCR Phase A layout analysis"
