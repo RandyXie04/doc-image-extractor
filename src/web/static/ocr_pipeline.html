@@ -949,6 +949,9 @@
             _confirmedInlineStyleMap = {};
             _gemmaSuggestions = {};
             _fontData = [];
+            _footnoteClusters = [];
+            _recommendedFootnoteMode = 'none';
+            _footnoteModeDirtyInMain = false;
             if (pipelineFeedbackPanel) pipelineFeedbackPanel.style.display = 'none';
             if (pipelineResultSummary) {
                 pipelineResultSummary.style.display = 'none';
@@ -1086,7 +1089,6 @@
         endPageInput.onchange = () => { restoreSubmitBtnPrimary(); validatePageRange(); };
         startPageInput.oninput = restoreSubmitBtnPrimary;
         endPageInput.oninput = restoreSubmitBtnPrimary;
-        if (noFootnoteToggle) noFootnoteToggle.onchange = restoreSubmitBtnPrimary;
         if (repeatTableHeaderToggle) repeatTableHeaderToggle.onchange = restoreSubmitBtnPrimary;
         if (engineSelect) engineSelect.onchange = restoreSubmitBtnPrimary;
 
@@ -1640,10 +1642,15 @@
         let _inlineStyleMapping = {};
         let _footnoteClusters = [];
         let _recommendedFootnoteMode = 'none';
+        let _footnoteModeDirtyInMain = false;
         let _defaultRoles = ['H1', 'H2', 'H3', 'H4', '圖說', '楷體', '正文', '忽略'];
 
-        function syncFootnoteModeControls(modeValue) {
+        function syncFootnoteModeControls(modeValue, opts = {}) {
             const safeVal = modeValue || 'none';
+            const { fromUser = false, targetRadio = null } = opts;
+            if (fromUser) {
+                restoreSubmitBtnPrimary();
+            }
             if (footnoteModeSelect && footnoteModeSelect.value !== safeVal) {
                 footnoteModeSelect.value = safeVal;
             }
@@ -1652,20 +1659,30 @@
             }
             if (footnoteClusterTableBody) {
                 const radios = footnoteClusterTableBody.querySelectorAll('input[name="footnoteClusterRadio"]');
+                let matchedFirst = false;
                 radios.forEach(r => {
-                    r.checked = (r.value === safeVal);
+                    if (targetRadio) {
+                        r.checked = (r === targetRadio);
+                    } else if (!matchedFirst && r.value === safeVal) {
+                        r.checked = true;
+                        matchedFirst = true;
+                    } else {
+                        r.checked = false;
+                    }
                 });
             }
         }
 
         if (footnoteModeSelect) {
             footnoteModeSelect.addEventListener('change', () => {
-                syncFootnoteModeControls(footnoteModeSelect.value);
+                _footnoteModeDirtyInMain = true;
+                syncFootnoteModeControls(footnoteModeSelect.value, { fromUser: true });
             });
         }
         if (modalFootnoteModeSelect) {
             modalFootnoteModeSelect.addEventListener('change', () => {
-                syncFootnoteModeControls(modalFootnoteModeSelect.value);
+                _footnoteModeDirtyInMain = true;
+                syncFootnoteModeControls(modalFootnoteModeSelect.value, { fromUser: true });
             });
         }
 
@@ -1714,7 +1731,7 @@
                 _footnoteClusters = data.footnote_clusters || [];
                 _recommendedFootnoteMode = data.recommended_footnote_mode || 'none';
                 _defaultRoles = data.default_roles || _defaultRoles;
-                if (data.saved_footnote_mode) {
+                if (!_footnoteModeDirtyInMain && data.saved_footnote_mode) {
                     syncFootnoteModeControls(data.saved_footnote_mode);
                 } else {
                     syncFootnoteModeControls(footnoteModeSelect?.value || 'none');
@@ -1965,7 +1982,8 @@
             footnoteClusterTableBody.querySelectorAll('input[name="footnoteClusterRadio"]').forEach(radio => {
                 radio.addEventListener('change', () => {
                     if (radio.checked) {
-                        syncFootnoteModeControls(radio.value);
+                        _footnoteModeDirtyInMain = true;
+                        syncFootnoteModeControls(radio.value, { fromUser: true, targetRadio: radio });
                     }
                 });
             });
@@ -2108,6 +2126,7 @@
                 const result = await resp.json();
                 if (resp.ok) {
                     syncConfirmedRoleStylesFromFontMapping(mapping);
+                    _footnoteModeDirtyInMain = false;
                     syncFootnoteModeControls(chosenFootnoteMode);
                     _confirmedInlineStyleMap = { ...inlineStyleMapping };
                     _inlineStyleMapping = { ...inlineStyleMapping };

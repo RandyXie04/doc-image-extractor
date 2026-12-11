@@ -32,6 +32,7 @@ try:
         FontInfoItem,
         DocxCharacterStyleItem,
         InlineFormatItem,
+        FootnoteClusterItem,
         FontScanResponse,
         FontMappingEntry,
         FontMappingSaveRequest,
@@ -83,6 +84,7 @@ except ImportError:
         FontInfoItem,
         DocxCharacterStyleItem,
         InlineFormatItem,
+        FootnoteClusterItem,
         FontScanResponse,
         FontMappingEntry,
         FontMappingSaveRequest,
@@ -131,6 +133,7 @@ EXPORTED_MODELS: List[Type[BaseModel]] = [
     FontInfoItem,
     DocxCharacterStyleItem,
     InlineFormatItem,
+    FootnoteClusterItem,
     FontScanResponse,
     FontMappingEntry,
     FontMappingSaveRequest,
@@ -269,11 +272,25 @@ def generate_typescript_contracts_source() -> str:
     return "\n".join(header) + "\n\n".join(blocks) + "\n\n" + "\n".join(unions)
 
 
+def find_unresolved_ts_references(ts_source: str) -> List[str]:
+    """Return any referenced capitalized TypeScript type names that are missing from exports."""
+    import re
+    defined = set(re.findall(r"\bexport\s+(?:interface|type)\s+([A-Z]\w*)", ts_source))
+    referenced = set(re.findall(r":\s*(?:Array<)?([A-Z]\w*)", ts_source))
+    builtins = {"Record", "Array", "Promise", "Partial", "Readonly"}
+    return sorted(referenced - defined - builtins)
+
+
 def sync_typescript_contracts(output_path: Path | None = None, check_only: bool = False) -> Path:
     """Writes or verifies `frontend/src/types/contracts.ts`."""
     project_root = Path(__file__).resolve().parent.parent.parent
     target = output_path or (project_root / "frontend" / "src" / "types" / "contracts.ts")
     expected_content = generate_typescript_contracts_source()
+    unresolved = find_unresolved_ts_references(expected_content)
+    if unresolved:
+        raise RuntimeError(
+            f"Unresolved TypeScript type reference(s) in generated contracts: {unresolved}. Register them in EXPORTED_MODELS."
+        )
 
     if check_only:
         if not target.exists():

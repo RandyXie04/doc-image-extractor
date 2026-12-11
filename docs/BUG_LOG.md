@@ -911,13 +911,13 @@ ADR-018（記錄於 `docs/DECISIONS.md`）：導入單一腳注體系選擇器�
 ### Resolution
 
 - `src/extraction/citation_and_footnote_utils.py`：拆分 `bracket` 與 `hex_bracket`、新增 `normalize_footnote_mode()` 與 `try_replace_same_family_marker()`、鎖定單一體系停用跨體系／字母盲猜、禁止重複替換已配對項目並排除 `T221⑦∶21` 類平排代碼拆分。
-- `src/scripts/book_layout_extractor.py`：改用 `_block_first_line_x0()` 排序；新增 `_find_trailing_table_note_block_ids()` 與 `_mask_non_superscript_inline_circled()`；新增純數字上標幾何配對（`_replace_numeric_superscript_spans_in_line()` / `_body_blocks_have_numeric_superscript_callout()`）；分隔線下局部生僻字字級容忍；頁底孤立腳注改為頁末一般段落＋審計紀錄（0 重複／0 巢狀定義）；新增 `_collect_protected_wrap_caption_block_ids()` 與 `_isolate_wraparound_figures_and_captions()`。
-- `src/scripts/process_ocr.py`：Surya OCR 通道同步支援 `footnote_mode` 單一體系鎖定、跳過表格區塊與保留頁底孤立注釋。
+- `src/scripts/book_layout_extractor.py`：改用 `_block_first_line_x0()` 排序；新增 `_find_trailing_table_note_block_ids()` 與 `_mask_non_superscript_inline_circled()`；新增純數字上標幾何配對（`_replace_numeric_superscript_spans_in_line()` / `_body_blocks_have_numeric_superscript_callout()`）；`_detect_footnote_separator_y()` 與 `_is_footnote_sized_block()` 同步支援分隔線下單一腳注遇生僻字之局部字級膨脹容忍；頁底孤立腳注（含無分隔線同區塊混排之未匹配條目）改為頁末一般段落＋審計紀錄（0 重複／0 巢狀定義）；新增 `_collect_protected_wrap_caption_block_ids()`（支援人工指定「圖說」角色）與 `_isolate_wraparound_figures_and_captions()`（併合連續圖說行並隔離於繞排正文之外）。
+- `src/scripts/process_ocr.py`：Surya OCR 通道同步支援 `footnote_mode` 單一體系鎖定、跳過表格區塊與保留頁底孤立注釋（含終段替換失敗寫入 `ORPHAN` 審計）。
 - `src/scripts/pdf_font_analyzer.py`：新增 `scan_pdf_footnote_marker_clusters()` 與 `_footnote_mode` 持久化（`load_footnote_mode` / `save_fonts_json`）。
-- `src/web/schemas.py`、`frontend/src/types/contracts.ts`、`src/web/static/js/ocr_contracts.js`、`src/web/routers/ocr_router.py`、`src/scripts/pdf_engine_dispatcher.py` 與 `src/web/static/ocr_pipeline.html`：前後端契約與 UI 升級為 `當頁腳注` 下拉選擇器並與「字體與 Word 樣式對應」Modal 候選叢集雙向即時同步。
-- `tests/test_footnote_selector_and_layout_fixes.py`：新增 11 項單元與回歸測試涵蓋全部規範與邊界幾何。
+- `src/web/schemas.py`、`src/scripts/generate_ts_contracts.py`、`frontend/src/types/contracts.ts`、`frontend/src/api/ocrClient.ts`、`src/web/static/js/ocr_contracts.js`、`src/web/routers/ocr_router.py`、`src/scripts/pdf_engine_dispatcher.py` 與 `src/web/static/ocr_pipeline.html`：補齊 `FootnoteClusterItem` TS 契約匯出與未解析型別檢查、移除殘留 `noFootnoteToggle` 引用錯誤（`ReferenceError`），並將主畫面與 Modal 升級為雙向即時同步之 `當頁腳注` 選擇器。
+- `tests/test_footnote_selector_and_layout_fixes.py`：新增 14 項單元與回歸測試涵蓋全部規範、邊界幾何、HTML 無過時引用及 TS 契約完整性。
 - 驗證：
-  - `FTX1.pdf` 全書 201 頁實證（`footnote_mode='circled'`，`preserve_inline_formatting=True`）：`footnotes_matched = 655, footnotes_fallback = 0, footnotes_orphan_kept = 0`；`.md` 與 `.docx`（`word/document.xml`、`word/footnotes.xml`）0 重複 ID、0 巢狀定義、0 字面 `[^pX_Y]` 殘留，關鍵頁（p.3、p.4、p.30、p.51、p.82、p.83、p.160–161、p.178）全數通過驗證。
-  - `python -m pytest tests/test_footnote_selector_and_layout_fixes.py -v`：`11 passed`。
+  - `FTX1.pdf` 全書 201 頁實證（`footnote_mode='circled'`，`preserve_inline_formatting=True`）：`footnotes_matched = 656, footnotes_fallback = 0, footnotes_orphan_kept = 0`；`.md` 與 `.docx`（`word/document.xml`、`word/footnotes.xml`）0 重複 ID、0 巢狀定義、0 字面 `[^pX_Y]` 殘留，關鍵頁（p.3、p.4、p.30、p.51、p.82、p.83、p.160–161、p.178）全數通過驗證。
+  - `python -m pytest tests/test_footnote_selector_and_layout_fixes.py -v`：`14 passed`。
   - `python -m pyright` 嚴格閘門與所有新增／修改 `.py` 檔案：`0 errors, 0 warnings, 0 informations`；`compileall` 與 `generate_ts_contracts.py --check` 通過。
-  - 全套非 `heavy` CI 回歸測試：`825 passed, 17 skipped, 0 failed`（本機未安裝 `ruff` 與 `node`，交由 GitHub Actions CI 驗證）。
+  - 全套非 `heavy` CI 回歸測試：`828 passed, 17 skipped, 0 failed`（本機未安裝 `ruff` 與 `node`，交由 GitHub Actions CI 驗證）。

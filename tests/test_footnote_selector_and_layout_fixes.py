@@ -222,6 +222,52 @@ class TestFTX1BoundaryGeometriesVectorPDF(unittest.TestCase):
         self.assertIn("⑨ 本条在当页正文无对应上标", md)
         self.assertNotIn("[^p1_9]", md)
 
+    def test_p30_single_footnote_rare_char_font_size_jump_without_second_footnote(self) -> None:
+        """Real FTX1 p.30 has ONLY ONE footnote below the rule whose avg size jumps to 10.1pt due to rare char."""
+        blocks = [
+            _make_block([_make_span(
+                "现知中国最早的村落围墙，发现于湖南澧县梦溪八十偩新石器时代遗址，修筑的时间约为距今7500-7100年①。"
+                "这是一段足够长的十点三磅常规正文用于稳定确立基准字级。",
+                [92.1, 490.0, 468.9, 530.0],
+            )]),
+            _make_block([
+                _make_span("①", [92.1, 597.7, 100.0, 613.0], size=7.76),
+                _make_span("八十", [100.0, 597.7, 118.0, 613.0], size=7.76),
+                _make_span("偩", [118.0, 597.7, 128.0, 613.0], size=7.76),
+                _make_span("遗址的年代约为距今7500-7100年，", [128.0, 597.7, 300.0, 613.0], size=10.29),
+                _make_span("发掘者认为属遗址晚期阶段，", [300.0, 597.7, 468.9, 613.0], size=10.29),
+                _make_span("张学海认为对围墙进行了增筑。", [92.1, 615.0, 320.0, 631.0], size=10.29),
+            ]),
+        ]
+        page = _MockPage(blocks, drawings=[{"rect": fitz.Rect(92.0, 591.6, 186.3, 591.6)}])
+        pages, _, audit, _ = _parse_pdf_layout_flow(
+            cast(Any, _MockDoc([page])),
+            footnote_mode="circled",
+            preserve_inline_formatting=True,
+        )
+        md = pages[0]
+        self.assertEqual(audit["footnotes_matched"], 1)
+        self.assertIn("7500-7100年[^p1_1]", md)
+        self.assertIn("[^p1_1]: 八十偩遗址的年代约为距今7500-7100年", md)
+
+    def test_shared_block_unmatched_entry_without_rule_kept_as_orphan(self) -> None:
+        """When fn_rule_y is None and one bottom block holds matched ① and unmatched ②, ② must stay at page bottom."""
+        blocks = [
+            _make_block([_make_span("正文仅引用了第一条注释①，这是一段足够长的十点三磅常规正文。", [92.1, 100.0, 468.9, 120.0])]),
+            _make_block([_make_span("① 第一条有正文对应。② 第二条正文无对应上标。", [92.1, 600.0, 420.0, 616.0], size=7.8)]),
+        ]
+        page = _MockPage(blocks, drawings=[])
+        pages, _, audit, _ = _parse_pdf_layout_flow(
+            cast(Any, _MockDoc([page])),
+            footnote_mode="circled",
+        )
+        md = pages[0]
+        self.assertEqual(audit["footnotes_matched"], 1)
+        self.assertEqual(audit["footnotes_orphan_kept"], 1)
+        self.assertIn("[^p1_1]: 第一条有正文对应。", md)
+        self.assertIn("② 第二条正文无对应上标。", md)
+        self.assertNotIn("[^p1_2]", md)
+
     def test_p82_same_size_inline_circled_code_not_hijacked(self) -> None:
         """Full body-size non-superscript circled symbol like T221⑦∶21 must NOT pair or convert."""
         blocks = [
@@ -397,9 +443,38 @@ class TestOcrParityClusterScannerAndWebContracts(unittest.TestCase):
             self.assertEqual(resp_model.recommended_footnote_mode, "circled")
             self.assertEqual(resp_model.saved_footnote_mode, "circled")
 
+    def test_wraparound_user_designated_caption_role_and_merged_caption(self) -> None:
+        """User-designated 图說 font role (even >4 lines at body size) must isolate cleanly and merge caption lines."""
+        blocks = [
+            _make_block([_make_span("这是顶部的完整正文起始段落，包含足够十点三磅标准文字以确立基准。", [92.1, 60.0, 468.9, 80.0])]),
+            _make_block([_make_span("左侧正文第一行正常叙述文物器型特征，", [92.1, 100.0, 310.0, 115.0])]),
+            _make_block([_make_span("第二行继续描述其纹饰演变过程，", [92.1, 117.0, 310.0, 132.0])]),
+            _make_block([_make_span("并已在最新发掘简报中确认。", [92.1, 134.0, 310.0, 149.0])]),
+            {"type": 1, "bbox": [324.0, 100.0, 464.0, 175.0]},
+            _make_block([_make_span("图2-1 第一行说明", [324.0, 182.0, 464.0, 196.0], size=10.3, font="CaptionFont")]),
+            _make_block([_make_span("第二行详细补充", [324.0, 198.0, 464.0, 212.0], size=10.3, font="CaptionFont")]),
+            _make_block([_make_span("第三行出土年份", [324.0, 214.0, 464.0, 228.0], size=10.3, font="CaptionFont")]),
+            _make_block([_make_span("第四行尺寸数据", [324.0, 230.0, 464.0, 244.0], size=10.3, font="CaptionFont")]),
+            _make_block([_make_span("第五行馆藏单位。", [324.0, 246.0, 464.0, 260.0], size=10.3, font="CaptionFont")]),
+        ]
+        page = _MockPage(blocks)
+        font_map = {"CaptionFont": {"role": "圖說", "docx_style": "ImageCaption", "mapped_by": "user"}}
+        pages, _, _, _ = _parse_pdf_layout_flow(
+            cast(Any, _MockDoc([page])),
+            font_role_map=font_map,
+            footnote_mode="none",
+        )
+        md = pages[0]
+        self.assertIn("左侧正文第一行正常叙述文物器型特征，第二行继续描述其纹饰演变过程，并已在最新发掘简报中确认。", md.replace(" ", ""))
+        self.assertLess(md.index("并已在最新发掘简报中确认"), md.index("图2-1"))
+        self.assertIn("第五行馆藏单位。", md)
+
     def test_web_api_and_ui_selector_contracts(self) -> None:
+        from src.scripts.generate_ts_contracts import find_unresolved_ts_references, sync_typescript_contracts
+
         html_path = Path(__file__).resolve().parents[1] / "src" / "web" / "static" / "ocr_pipeline.html"
         html_src = html_path.read_text(encoding="utf-8")
+        self.assertNotIn("noFootnoteToggle", html_src)
         self.assertIn('id="footnoteModeSelect"', html_src)
         self.assertIn('<option value="none" selected>無腳注純內文</option>', html_src)
         for opt in ("auto", "circled", "bracket", "hex_bracket", "superscript"):
@@ -407,6 +482,11 @@ class TestOcrParityClusterScannerAndWebContracts(unittest.TestCase):
         self.assertIn('id="modalFootnoteModeSelect"', html_src)
         self.assertIn('id="footnoteClusterTableBody"', html_src)
         self.assertIn('syncFootnoteModeControls', html_src)
+
+        contracts_path = sync_typescript_contracts(check_only=True)
+        contracts_src = contracts_path.read_text(encoding="utf-8")
+        self.assertIn("export interface FootnoteClusterItem", contracts_src)
+        self.assertEqual(find_unresolved_ts_references(contracts_src), [])
 
         req_model = FontMappingSaveRequest(file_id="test_id.pdf", mapping={}, remove_keys=[], footnote_mode="hex_bracket")
         self.assertEqual(req_model.footnote_mode, "hex_bracket")

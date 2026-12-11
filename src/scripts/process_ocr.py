@@ -2101,6 +2101,7 @@ def _apply_ocr_footnotes_to_rendered_body(
     final_footnotes: list[dict],
     page_num: int,
     locked_family: Optional[str] = None,
+    audit_records: Optional[list] = None,
 ) -> list[dict]:
     kept_footnotes: list[dict] = []
     for fn in final_footnotes:
@@ -2126,6 +2127,13 @@ def _apply_ocr_footnotes_to_rendered_body(
             plain_para = f"{raw_m} {raw_c}".strip() if (raw_m and raw_c) else (raw_m or raw_c)
             if plain_para:
                 rendered_body.append({"orig_idx": 10000 + len(rendered_body), "block": {}, "md": plain_para})
+            if audit_records is not None:
+                audit_records.append({
+                    "page": page_num,
+                    "type": "ORPHAN",
+                    "id": fn_id,
+                    "msg": f"頁底孤立注釋 [{fn_id}] 替換失敗，已原位保留於頁末內文。",
+                })
     return kept_footnotes
 
 
@@ -2183,7 +2191,11 @@ def process_page_footnotes(
     rendered_body = _render_ocr_body_blocks(final_body_items)
 
     final_footnotes = _apply_ocr_footnotes_to_rendered_body(
-        rendered_body, final_footnotes, page_num, locked_family=locked_family
+        rendered_body,
+        final_footnotes,
+        page_num,
+        locked_family=locked_family,
+        audit_records=audit_records,
     )
     for orph in orphan_entries:
         raw_m = str(orph.get("raw_marker", "")).strip()

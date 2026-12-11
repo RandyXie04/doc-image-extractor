@@ -52,6 +52,19 @@ export function validateFontScanResponse(raw: unknown): FontScanResponse {
   ) {
     throw new Error("[ContractViolation] FontScanResponse.inline_style_mapping must be an object.");
   }
+  if (obj.footnote_clusters !== undefined && !Array.isArray(obj.footnote_clusters)) {
+    throw new Error("[ContractViolation] FontScanResponse.footnote_clusters must be an array.");
+  }
+  if (obj.recommended_footnote_mode !== undefined && typeof obj.recommended_footnote_mode !== "string") {
+    throw new Error("[ContractViolation] FontScanResponse.recommended_footnote_mode must be a string.");
+  }
+  if (
+    obj.saved_footnote_mode !== undefined &&
+    obj.saved_footnote_mode !== null &&
+    typeof obj.saved_footnote_mode !== "string"
+  ) {
+    throw new Error("[ContractViolation] FontScanResponse.saved_footnote_mode must be a string or null.");
+  }
   return obj as unknown as FontScanResponse;
 }
 

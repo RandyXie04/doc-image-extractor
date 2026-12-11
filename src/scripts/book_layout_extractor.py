@@ -1377,6 +1377,7 @@ def _detect_footnote_separator_y(
     page_h: float,
     table_bboxes: List[Any],
     raw_body_size: float,
+    locked_family: Optional[str] = None,
 ) -> Optional[float]:
     """Detect the topmost left-aligned vector footnote separator rule on the page (safe across crops)."""
     try:
@@ -1435,8 +1436,16 @@ def _detect_footnote_separator_y(
                     for s in l.get("spans", [])
                     if (s.get("text") or "").strip()
                 ]
-                if szs and (sum(szs) / len(szs)) <= raw_body_size - 0.95:
-                    has_small_text_below = True
+                if szs:
+                    avg_sz = sum(szs) / len(szs)
+                    if avg_sz <= raw_body_size - 0.95:
+                        has_small_text_below = True
+                    elif avg_sz <= raw_body_size + 0.5 and min(szs) <= raw_body_size - 0.95:
+                        b_txt = "".join(
+                            s.get("text", "") for l in b.get("lines", []) for s in l.get("spans", [])
+                        ).strip()
+                        if b_txt and _block_starts_with_locked_marker(b, b_txt, locked_family, raw_body_size):
+                            has_small_text_below = True
         if has_text_above and has_small_text_below:
             candidates.append(ry0)
 
@@ -2070,6 +2079,7 @@ def _collect_protected_wrap_caption_block_ids(
     figure_blocks: Optional[List[Dict[str, Any]]],
     body_size: float,
     page_w: float,
+    font_role_map: Optional[Dict[str, Any]] = None,
 ) -> Set[int]:
     """Identify wrap-around figure caption blocks so `stitch_physical_lines` never stitches them onto adjacent prose."""
     if not body_blocks or not figure_blocks:
@@ -2121,9 +2131,14 @@ def _collect_protected_wrap_caption_block_ids(
                 break
             sizes = [float(s.get("size") or 0.0) for l in lines for s in l.get("spans", []) if (s.get("text") or "").strip()]
             avg_sz = (sum(sizes) / len(sizes)) if sizes else body_size
+            mapped_role, mapped_style, _ = _lookup_block_font_mapping(lines, font_role_map, is_toc_line=False)
+            is_mapped_cap = bool(
+                (mapped_role and str(mapped_role).lower() in ("圖說", "图说", "caption"))
+                or (mapped_style and _STYLE_CAPTION_RE.search(str(mapped_style)))
+            )
             is_small = avg_sz <= body_size - 0.35
             is_narrow = len(lines) <= 4 and (bx1 - bx0) <= max(fw + 36.0, page_w * 0.45)
-            if not (is_small or _FIG_CAPTION_PREFIX_RE.match(txt) or is_narrow):
+            if not (is_mapped_cap or is_small or _FIG_CAPTION_PREFIX_RE.match(txt) or is_narrow):
                 break
             cap_ids.add(id(bb))
             cur_bot = max(cur_bot, by1)
@@ -2135,13 +2150,14 @@ def _stitch_body_lines_into_blocks(
     body_size: float,
     figure_blocks: Optional[List[Dict[str, Any]]] = None,
     page_w: float = 600.0,
+    font_role_map: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Expand body blocks into LineRecords, stitch physical line fragments, and repack into blocks."""
     if not body_blocks or stitch_physical_lines is None or LineRecord is None or SpanRecord is None:
         return list(body_blocks)
 
     protected_cap_ids = _collect_protected_wrap_caption_block_ids(
-        body_blocks, figure_blocks, body_size, page_w
+        body_blocks, figure_blocks, body_size, page_w, font_role_map=font_role_map
     )
     preserved_blocks: List[Dict[str, Any]] = []
     stitchable_blocks: List[Dict[str, Any]] = []
@@ -2621,7 +2637,40 @@ def _isolate_wraparound_figures_and_captions(
 
             # Check if interleaving actually occurs inside [span_min .. span_max]
             between_prose = [i for i in range(span_min, span_max + 1) if i in wrap_prose_indices]
-            fig_unit_ordered = [f_idx] + sorted(cap_indices, key=lambda i: float(items[i]["bbox"][1]))
+            sorted_cap_indices = sorted(cap_indices, key=lambda i: float(items[i]["bbox"][1]))
+            merged_cap_items: List[Dict[str, Any]] = []
+            for ci in sorted_cap_indices:
+                c_item = items[ci]
+                c_blk = c_item["data"]
+                c_lines = c_blk.get("lines", [])
+                c_bbox = c_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                c_first_raw = "".join(s.get("text", "") for s in c_lines[0].get("spans", [])) if c_lines else ""
+                c_txt = "".join(s.get("text", "") for ln in c_lines for s in ln.get("spans", [])).strip()
+                c_role, c_style, _ = _lookup_block_font_mapping(c_lines, font_role_map, is_toc_line=False)
+                if merged_cap_items:
+                    prev_ci_item = merged_cap_items[-1]
+                    prev_blk = prev_ci_item["data"]
+                    prev_bbox = prev_ci_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                    prev_role, prev_style, _ = _lookup_block_font_mapping(
+                        prev_blk.get("lines", []), font_role_map, is_toc_line=False
+                    )
+                    v_gap = float(c_bbox[1]) - float(prev_bbox[3])
+                    can_merge = (
+                        v_gap <= body_size * 1.8
+                        and not re.match(r'^[\u3000\u2003]|^ {2,4}', c_first_raw)
+                        and not _FIG_CAPTION_PREFIX_RE.match(c_txt)
+                        and (c_role, c_style) == (prev_role, prev_style)
+                    )
+                    if can_merge:
+                        new_lines = list(prev_blk.get("lines", [])) + list(c_lines)
+                        new_bbox = _union_bboxes([prev_bbox, c_bbox]) or prev_bbox
+                        merged_blk = dict(prev_blk)
+                        merged_blk["lines"] = new_lines
+                        merged_blk["bbox"] = new_bbox
+                        prev_ci_item["data"] = merged_blk
+                        prev_ci_item["bbox"] = new_bbox
+                        continue
+                merged_cap_items.append(dict(c_item))
             # Pull in full-width unindented continuation paragraph right below zone if wrap_prose ended mid-sentence
             extra_cont_indices: List[int] = []
             if between_prose:
@@ -2657,17 +2706,15 @@ def _isolate_wraparound_figures_and_captions(
                     else:
                         break
 
-            # Check if desired order differs from current order in [span_min .. span_max]
+            # Check if desired order/merged caption differs from current slice [span_min .. span_max]
             mid_other = [
                 i for i in range(span_min, span_max + 1)
                 if i not in fig_unit_set and i not in wrap_prose_indices and i not in extra_cont_indices
             ]
-            # Preserve relative order of non-involved items after prose + fig_unit
             prose_ordered = sorted(wrap_prose_indices, key=lambda i: float(items[i]["bbox"][1])) + extra_cont_indices
-            desired_slice = prose_ordered + fig_unit_ordered + mid_other
-            current_slice = list(range(span_min, span_max + 1))
-            if desired_slice != current_slice:
-                items = items[:span_min] + [items[i] for i in desired_slice] + items[span_max + 1:]
+            desired_items = [items[i] for i in prose_ordered] + [items[f_idx]] + merged_cap_items + [items[i] for i in mid_other]
+            if desired_items != items[span_min:span_max + 1]:
+                items = items[:span_min] + desired_items + items[span_max + 1:]
                 reordered = True
                 break
 
@@ -4756,7 +4803,18 @@ def _resolve_page_footnotes_and_restore(
         restored_seen: Set[int] = set()
         restored_blocks: List[Dict[str, Any]] = []
         for fn in unverified_entries:
-            for b in fn.get("source_blocks", []):
+            fn_blocks = fn.get("source_blocks", [])
+            if (
+                orphan_footnotes_out is not None
+                and fn_blocks
+                and any(id(b) in consumed_ids for b in fn_blocks)
+                and str(fn.get("marker", "")).strip()
+                and get_footnote_marker_family(str(fn.get("marker", "")).strip()) in STRONG_MARKER_FAMILIES
+                and (locked_family is None or get_footnote_marker_family(str(fn.get("marker", "")).strip()) == locked_family)
+            ):
+                orphan_footnotes_out.append(fn)
+                continue
+            for b in fn_blocks:
                 bid = id(b)
                 if bid not in consumed_ids and bid not in restored_seen:
                     restored_seen.add(bid)
@@ -4808,7 +4866,9 @@ def _process_single_pdf_page_layout(
     eff_raw_body_size = float(raw_body_size if raw_body_size is not None else body_size)
     col_bounds = _estimate_body_column_x_bounds(blocks, page_w, page_h=page_h, is_cropped=is_cropped)
     fn_rule_y = (
-        _detect_footnote_separator_y(page, blocks, col_bounds, page_w, page_h, table_bboxes, eff_raw_body_size)
+        _detect_footnote_separator_y(
+            page, blocks, col_bounds, page_w, page_h, table_bboxes, eff_raw_body_size, locked_family=locked_family
+        )
         if enable_footnotes
         else None
     )
@@ -4851,7 +4911,7 @@ def _process_single_pdf_page_layout(
             body_blocks, body_size, page_footnotes, locked_family=eff_page_locked_family
         )
     body_blocks = _stitch_body_lines_into_blocks(
-        body_blocks, body_size, figure_blocks=figure_blocks, page_w=page_w
+        body_blocks, body_size, figure_blocks=figure_blocks, page_w=page_w, font_role_map=font_role_map
     )
     base_x0, max_x1 = _compute_page_x_margins(body_blocks, page_w)
     flow_items = _build_interleaved_flow_items(body_blocks, figure_blocks, page_tables, reconstructed_tables)
