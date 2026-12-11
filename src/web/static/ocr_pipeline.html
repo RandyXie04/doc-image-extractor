@@ -195,10 +195,17 @@
                                         <span class="hint" style="margin: 0 1px;">-</span>
                                         <input type="number" id="endPageInput" name="end_page" min="1" placeholder="末頁" class="input input-narrow" style="width: 52px; padding: 2px 4px; font-size: 0.8rem; text-align: center;">
                                     </div>
-                                    <label class="check" style="margin: 0; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;">
-                                        <input type="checkbox" name="no_footnote" id="noFootnoteToggle" value="true" checked style="margin: 0;">
-                                        <span class="check-title" style="font-size: 0.8rem;" title="避免正文圓圈數字被誤判為腳注">無腳注純內文</span>
-                                    </label>
+                                    <div style="display: flex; align-items: center; gap: 6px;">
+                                        <label for="footnoteModeSelect" class="field-label" style="margin: 0; font-size: 0.8rem; white-space: nowrap;">當頁腳注：</label>
+                                        <select name="footnote_mode" id="footnoteModeSelect" class="input" style="padding: 2px 6px; font-size: 0.8rem; min-width: 170px;" title="選擇轉成 Word 當頁注的注標體系；未選中的其他上標將原樣保留">
+                                            <option value="none" selected>無腳注純內文</option>
+                                            <option value="auto">自動偵測單一最佳體系</option>
+                                            <option value="circled">指定：圓圈數字 ① ② ③</option>
+                                            <option value="bracket">指定：方括號 [1] [2]</option>
+                                            <option value="hex_bracket">指定：六角括號 〔1〕 〔2〕</option>
+                                            <option value="superscript">指定：純數字上標 1 2</option>
+                                        </select>
+                                    </div>
                                 </div>
                                 <div style="margin-top: 6px; display: flex; align-items: center;">
                                     <label class="check" style="margin: 0; display: inline-flex; align-items: center; gap: 4px; cursor: pointer;">
@@ -385,6 +392,41 @@
                         </tbody>
                     </table>
 
+                    <section id="footnoteClusterSection" style="margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--f2-color-border-subtle);">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 0.5rem;">
+                            <div>
+                                <h3 style="font-size: 0.98rem; font-weight: 700; color: var(--f2-color-text-primary); margin: 0;">當頁腳注候選注標預檢（單一體系鎖定）</h3>
+                                <span id="footnoteClusterHint" class="hint" style="font-size: 0.78rem;">點擊任一候選叢集或下拉選單，將與主畫面「當頁腳注」設定雙向同步；未選中的其他上標將保留為正文上標。</span>
+                            </div>
+                            <div style="display: flex; align-items: center; gap: 6px;">
+                                <label for="modalFootnoteModeSelect" class="field-label" style="margin: 0; font-size: 0.8rem; white-space: nowrap;">套用體系：</label>
+                                <select id="modalFootnoteModeSelect" class="input" style="padding: 3px 8px; font-size: 0.82rem; min-width: 190px;">
+                                    <option value="none">無腳注純內文</option>
+                                    <option value="auto">自動偵測單一最佳體系</option>
+                                    <option value="circled">指定：圓圈數字 ① ② ③</option>
+                                    <option value="bracket">指定：方括號 [1] [2]</option>
+                                    <option value="hex_bracket">指定：六角括號 〔1〕 〔2〕</option>
+                                    <option value="superscript">指定：純數字上標 1 2</option>
+                                </select>
+                            </div>
+                        </div>
+                        <table class="data-table" id="footnoteClusterTable">
+                            <thead>
+                                <tr>
+                                    <th style="width: 8%;">選用</th>
+                                    <th style="width: 28%;">注標體系與字型</th>
+                                    <th style="width: 26%;">正文 ↔ 頁底配對統計</th>
+                                    <th style="width: 38%;">正文語境範例</th>
+                                </tr>
+                            </thead>
+                            <tbody id="footnoteClusterTableBody">
+                                <tr>
+                                    <td colspan="4" class="cell-empty">等待候選上標預檢結果…</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </section>
+
                     <section id="inlineFormatSection" style="margin-top: 1rem; padding-top: 0.9rem; border-top: 1px solid var(--f2-color-border-subtle);">
                         <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 0.5rem;">
                             <h3 style="font-size: 0.98rem; font-weight: 700; color: var(--f2-color-text-primary); margin: 0;">行內字元格式對應（斜體 / 上標 / 下標）</h3>
@@ -491,7 +533,7 @@
         const startPageInput = document.getElementById('startPageInput');
         const endPageInput = document.getElementById('endPageInput');
         const pageRangeError = document.getElementById('pageRangeError');
-        const noFootnoteToggle = document.getElementById('noFootnoteToggle');
+        const footnoteModeSelect = document.getElementById('footnoteModeSelect');
         const repeatTableHeaderToggle = document.getElementById('repeatTableHeaderToggle');
         const engineSelect = document.getElementById('engineSelect');
 
@@ -1184,7 +1226,9 @@
             formData.append('right_ratio', rightSlider.value);
             formData.append('start_page', startPageInput?.value || 0);
             formData.append('end_page', endPageInput?.value || 0);
-            formData.append('no_footnote', noFootnoteToggle?.checked || false);
+            const selectedFnMode = footnoteModeSelect?.value || 'none';
+            formData.append('footnote_mode', selectedFnMode);
+            formData.append('no_footnote', selectedFnMode === 'none' ? 'true' : 'false');
             formData.append('repeat_table_header', repeatTableHeaderToggle?.checked ? 'true' : 'false');
 
             try {
@@ -1579,6 +1623,9 @@
         // ══════════════════════════════════════════════════════
         const fontModalOverlay = document.getElementById('fontModalOverlay');
         const fontTableBody = document.getElementById('fontTableBody');
+        const footnoteClusterTableBody = document.getElementById('footnoteClusterTableBody');
+        const footnoteClusterHint = document.getElementById('footnoteClusterHint');
+        const modalFootnoteModeSelect = document.getElementById('modalFootnoteModeSelect');
         const inlineFormatTableBody = document.getElementById('inlineFormatTableBody');
         const fontModalConfirmBtn = document.getElementById('fontModalConfirmBtn');
         const fontModalCancelBtn = document.getElementById('fontModalCancelBtn');
@@ -1591,7 +1638,36 @@
         let _docxCharacterStyles = [];
         let _inlineFormats = [];
         let _inlineStyleMapping = {};
+        let _footnoteClusters = [];
+        let _recommendedFootnoteMode = 'none';
         let _defaultRoles = ['H1', 'H2', 'H3', 'H4', '圖說', '楷體', '正文', '忽略'];
+
+        function syncFootnoteModeControls(modeValue) {
+            const safeVal = modeValue || 'none';
+            if (footnoteModeSelect && footnoteModeSelect.value !== safeVal) {
+                footnoteModeSelect.value = safeVal;
+            }
+            if (modalFootnoteModeSelect && modalFootnoteModeSelect.value !== safeVal) {
+                modalFootnoteModeSelect.value = safeVal;
+            }
+            if (footnoteClusterTableBody) {
+                const radios = footnoteClusterTableBody.querySelectorAll('input[name="footnoteClusterRadio"]');
+                radios.forEach(r => {
+                    r.checked = (r.value === safeVal);
+                });
+            }
+        }
+
+        if (footnoteModeSelect) {
+            footnoteModeSelect.addEventListener('change', () => {
+                syncFootnoteModeControls(footnoteModeSelect.value);
+            });
+        }
+        if (modalFootnoteModeSelect) {
+            modalFootnoteModeSelect.addEventListener('change', () => {
+                syncFootnoteModeControls(modalFootnoteModeSelect.value);
+            });
+        }
 
         analyzeFontsBtn.addEventListener('click', async () => {
             if (!currentFileId) {
@@ -1599,6 +1675,9 @@
                 return;
             }
             fontTableBody.innerHTML = '<tr><td colspan="5" class="cell-empty">正在掃描字體，請稍候…</td></tr>';
+            if (footnoteClusterTableBody) {
+                footnoteClusterTableBody.innerHTML = '<tr><td colspan="4" class="cell-empty">正在掃描候選上標與注標叢集，請稍候…</td></tr>';
+            }
             if (inlineFormatTableBody) {
                 inlineFormatTableBody.innerHTML = '<tr><td colspan="4" class="cell-empty">正在掃描行內字元格式，請稍候…</td></tr>';
             }
@@ -1609,6 +1688,7 @@
                 gemmaFontSuggestBanner.style.display = 'none';
                 gemmaFontSuggestBanner.textContent = '狀態：Gemma 尚未參與';
             }
+            syncFootnoteModeControls(footnoteModeSelect?.value || 'none');
 
             try {
                 const resp = await fetch('/api/scan_fonts', {
@@ -1631,7 +1711,14 @@
                 _docxCharacterStyles = data.docx_character_styles || [];
                 _inlineFormats = data.inline_formats || [];
                 _inlineStyleMapping = data.inline_style_mapping || {};
+                _footnoteClusters = data.footnote_clusters || [];
+                _recommendedFootnoteMode = data.recommended_footnote_mode || 'none';
                 _defaultRoles = data.default_roles || _defaultRoles;
+                if (data.saved_footnote_mode) {
+                    syncFootnoteModeControls(data.saved_footnote_mode);
+                } else {
+                    syncFootnoteModeControls(footnoteModeSelect?.value || 'none');
+                }
                 if (Object.keys(_inlineStyleMapping).length > 0) {
                     _confirmedInlineStyleMap = { ..._inlineStyleMapping };
                 }
@@ -1643,9 +1730,13 @@
                 });
                 syncConfirmedRoleStylesFromFontMapping(initialMap);
                 renderFontTable(_fontData, _docxStyleList, _defaultRoles, _gemmaSuggestions);
+                renderFootnoteClusterTable(_footnoteClusters, _recommendedFootnoteMode, modalFootnoteModeSelect?.value || 'none');
                 renderInlineFormatTable(_inlineFormats, _docxCharacterStyles, _inlineStyleMapping);
             } catch (e) {
                 fontTableBody.innerHTML = `<tr><td colspan="5" class="cell-empty" style="color:var(--danger)">字體掃描失敗：${toolbox.escape(e.message)}</td></tr>`;
+                if (footnoteClusterTableBody) {
+                    footnoteClusterTableBody.innerHTML = `<tr><td colspan="4" class="cell-empty" style="color:var(--danger)">注標預檢失敗：${toolbox.escape(e.message)}</td></tr>`;
+                }
                 if (inlineFormatTableBody) {
                     inlineFormatTableBody.innerHTML = `<tr><td colspan="4" class="cell-empty" style="color:var(--danger)">行內字元格式掃描失敗：${toolbox.escape(e.message)}</td></tr>`;
                 }
@@ -1828,6 +1919,58 @@
             return opts.join('');
         }
 
+        function renderFootnoteClusterTable(clusters, recommendedMode, selectedMode) {
+            if (!footnoteClusterTableBody) return;
+            const list = Array.isArray(clusters) ? clusters : [];
+            if (footnoteClusterHint) {
+                const recCluster = list.find(c => c && c.family === recommendedMode);
+                if (recCluster && recCluster.paired_count > 0) {
+                    footnoteClusterHint.textContent = `預檢建議：${recCluster.family_label}（雙向配對 ${recCluster.paired_count} 筆 / 正文 ${recCluster.body_count} ↔ 頁底 ${recCluster.bottom_count}）。點擊選用將與主畫面「當頁腳注」雙向同步。`;
+                } else {
+                    footnoteClusterHint.textContent = '未偵測到正文與頁底雙向配對之注標叢集，建議維持「無腳注純內文」。';
+                }
+            }
+            if (!list.length) {
+                footnoteClusterTableBody.innerHTML = '<tr><td colspan="4" class="cell-empty">未偵測到上標或注標候選叢集（維持無腳注純內文或上方手動指定）。</td></tr>';
+                return;
+            }
+            footnoteClusterTableBody.innerHTML = list.map((cl, idx) => {
+                const fam = String(cl.family || 'none');
+                const isChecked = selectedMode === fam;
+                const recBadge = cl.recommended
+                    ? ' <span class="badge" style="font-size:0.7rem; padding:1px 6px; margin-left:4px;">推薦</span>'
+                    : '';
+                const samples = Array.isArray(cl.sample_texts) && cl.sample_texts.length
+                    ? toolbox.escape(cl.sample_texts.slice(0, 2).join(' / '))
+                    : '<span class="hint" style="font-size:0.74rem;">無預覽範例</span>';
+                const radioId = `fnClusterRadio_${idx}`;
+                return `<tr>
+                    <td style="text-align:center;">
+                        <input type="radio" id="${radioId}" name="footnoteClusterRadio" value="${toolbox.escape(fam)}" ${isChecked ? 'checked' : ''} aria-label="指定 ${toolbox.escape(cl.family_label || fam)}">
+                    </td>
+                    <td>
+                        <label for="${radioId}" style="cursor:pointer; font-weight:600; display:block;">
+                            ${toolbox.escape(cl.family_label || fam)}${recBadge}
+                        </label>
+                        <div class="hint" style="font-size:0.74rem;">${toolbox.escape(cl.font_name || '')} / ${toolbox.escape(cl.size_pt || '')}pt</div>
+                    </td>
+                    <td style="font-size:0.78rem;">
+                        <div>正文 <strong>${toolbox.escape(cl.body_count || 0)}</strong> 次 ↔ 頁底 <strong>${toolbox.escape(cl.bottom_count || 0)}</strong> 筆</div>
+                        <div class="hint" style="font-size:0.73rem;">同頁雙向配對：<strong>${toolbox.escape(cl.paired_count || 0)}</strong> 筆</div>
+                    </td>
+                    <td class="cell-sample">${samples}</td>
+                </tr>`;
+            }).join('');
+
+            footnoteClusterTableBody.querySelectorAll('input[name="footnoteClusterRadio"]').forEach(radio => {
+                radio.addEventListener('change', () => {
+                    if (radio.checked) {
+                        syncFootnoteModeControls(radio.value);
+                    }
+                });
+            });
+        }
+
         function renderInlineFormatTable(inlineFormats, charStyles, inlineStyleMapping = {}) {
             if (!inlineFormatTableBody) return;
             const canonicalDefs = [
@@ -1941,7 +2084,8 @@
                 }
             });
 
-            if (!selects.length && !inlineSelects.length) {
+            const chosenFootnoteMode = modalFootnoteModeSelect?.value || footnoteModeSelect?.value || 'none';
+            if (!selects.length && !inlineSelects.length && !chosenFootnoteMode) {
                 fontMappingSaveStatus.textContent = '未偵測到任何字體，無法儲存。';
                 return;
             }
@@ -1957,12 +2101,14 @@
                         file_id: currentFileId || null,
                         mapping,
                         remove_keys: removeKeys,
-                        inline_style_mapping: inlineStyleMapping
+                        inline_style_mapping: inlineStyleMapping,
+                        footnote_mode: chosenFootnoteMode
                     })
                 });
                 const result = await resp.json();
                 if (resp.ok) {
                     syncConfirmedRoleStylesFromFontMapping(mapping);
+                    syncFootnoteModeControls(chosenFootnoteMode);
                     _confirmedInlineStyleMap = { ...inlineStyleMapping };
                     _inlineStyleMapping = { ...inlineStyleMapping };
                     restoreSubmitBtnPrimary();

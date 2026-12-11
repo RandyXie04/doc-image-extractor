@@ -416,4 +416,52 @@ Accepted
 
 BUG-021
 
+---
+
+## ADR-018 — 人工／自動單一腳注體系鎖定、候選注標叢集預檢與圖表／文繞圖隔離架構
+
+### Status
+
+Accepted
+
+### Context
+
+商業排版 PDF（如《中國古代軍事技術史》`FTX1.pdf`，`StructTreeRoot=False`）無任何內建 PDF 腳注結構標籤，且全書同時混用多組上標／注標符號與複雜版面結構：
+
+1. **多體系上標並存與跨體系錯殺**：當頁頁底腳注為圓圈數字（`①②③`），但正文同時存在末頁參考文獻六角括號上標（`〔1〕〔2〕`）、化學／測年上標（`14C`）、表格儲存格注標（`相邦建君铍①`）及同字級平排地層符號（`T221⑦∶21`，`10.3pt flags=4`）。舊版 `try_replace_variant_marker` 與 `try_replace_alpha_fallback` 在 `①` 未即刻命中時會盲目替換 `[1]`、`〔1〕` 甚至圖說 `C 型`（誤轉為 `[^p178_3]`），且重複寫入相同 ID 或把未匹配腳注降級標籤嵌套寫入前一條 `[^p3_4]` 定義尾端。
+2. **多行腳注 X 排序反轉與生僻字字級膨脹**：頁底折返行左移（p.3 `x0=92.3 < ① x0=107.9`）反轉段落順序；分隔線下腳注遇生僻字局部放大為 `10.3pt`（p.30 `①八十偩...`）被 `avg_size > raw_body_size - 0.95` 刷回正文。
+3. **表格／表注與旁側文繞圖圖說誤融合**：PyMuPDF `t.extract()` 漏抓表框緊鄰下方的表注段落（p.160–161），而旁側文繞圖下方窄幅圖說（`图1-1`、`图3-20`、`C 型。`）在 `_stitch_body_lines_into_blocks()` 與 `_sort_blocks_by_row_and_x()` 階段橫向縫入左側正文句中。
+4. **缺乏人工裁決介面與預設保護**：舊版僅提供單一反向勾選框「`☑ 無腳注純內文`」，無法在多種上標叢集間由人工精準指定或預檢。
+
+### Decision
+
+1. **單一腳注體系選擇器與 `no_footnote` 向後相容契約（`citation_and_footnote_utils.py`、`schemas.py`、`ocr_router.py`、`pdf_engine_dispatcher.py`）**：
+   - 主畫面「處理頁碼與腳注」升級為單一 `<select id="footnoteModeSelect">`（預設 `無腳注純內文 (none)`；選項涵蓋 `auto`、`circled`、`bracket`、`hex_bracket`、`superscript`），同步保留 `no_footnote` 表單與 CLI 參數向後相容，並統一經由 `normalize_footnote_mode()` 生效於 Vector PDF 與 Surya OCR 雙通道。
+   - `get_footnote_marker_family()` 正式拆分 `bracket`（`[1]`、`［1］`）與 `hex_bracket`（`〔1〕`、`【1】`）並納入 `STRONG_MARKER_FAMILIES`；當體系已鎖定或採強注標體系時，改用 `try_replace_same_family_marker()` 嚴格同體系配對，停用跨體系變體與英文字母盲猜替換；非選定體系上標（如 `〔2〕`、`14C`）保留為 `<sup>...</sup>`。
+2. **候選上標／注標叢集預檢與雙向同步 Modal（`pdf_font_analyzer.py`、`ocr_pipeline.html`）**：
+   - 新增 `scan_pdf_footnote_marker_clusters()` 依 `(family, font_name, size_pt)` 統計 `body_count ↔ bottom_count / paired_count` 與上下文範例，排除表格與正文同字級平排符號後輸出 `footnote_clusters` 與 `recommended_footnote_mode`，並於「字體與 Word 樣式對應」Modal 與主畫面下拉選單雙向即時同步及持久化至工作階段 `fonts.json`（`_footnote_mode`）。
+3. **表格／表注原位保護、頁底孤立腳注與重複 ID 防護（`book_layout_extractor.py`、`process_ocr.py`）**：
+   - 移除表格儲存格與離線表注（含 `_find_trailing_table_note_block_ids()` 偵測之緊鄰表下表注）對 `_replace_fn_markers_in_text()` 的呼叫與腳注配對資格；以字元長度加權字級與遞減傳播間距防範正文行誤判。
+   - 新增 `_mask_non_superscript_inline_circled()` 保護同字級平排代碼符號（如 `T221⑦∶21`）；新增 `_replace_numeric_superscript_spans_in_line()` 與 `_body_blocks_have_numeric_superscript_callout()` 支援純數字上標體系。
+   - 僅雙向配對成功且 ID 唯一者轉為 `[^pX_Y]`；頁底分隔線下無正文上標對應之孤立腳注保留原注標與文字於該頁末內文一般段落並寫入審計報告（`ORPHAN_BOTTOM_KEPT_IN_BODY`），嚴禁重複 ID 覆寫或巢狀標籤寫入其他定義。
+4. **多行腳注首行 X 排序、生僻字容忍與文繞圖圖說隔離（`book_layout_extractor.py`）**：
+   - `_sort_blocks_by_row_and_x()` 改採 `_block_first_line_x0()` 排序同列區塊，修正折返左移導致的順序反轉。
+   - `_is_footnote_sized_block()` 於向量分隔線下且含小字注標片段時容忍局部生僻字字級膨脹。
+   - 新增 `_collect_protected_wrap_caption_block_ids()` 與 `_isolate_wraparound_figures_and_captions()`：文繞圖圖說跳過跨欄水平縫合並與所屬插圖成組隔離於連續繞排正文段落之外（同時續拉未完結跨段尾句）。
+
+### Alternatives
+
+- **替代方案 A：依賴 VLM 逐頁判別哪些上標是腳注**。延遲極高、成本不可控，且無法在轉檔前給予出版編審確定性的單一體系鎖定與即時預檢。
+- **替代方案 B：僅在 `md_to_docx.py` 階段事後修補重複或洩漏 `[^pX_Y]`**。無法修復上游表格表注抽離、正文 `〔N〕` 誤轉與文繞圖句中縫字，屬於治標不治本。
+
+### Consequences
+
+- 人工與自動通道皆具備確定性單一腳注體系邊界；未選中上標、表格與表注、文繞圖圖說、平排地層符號與頁底孤立腳注各安其位。
+- 前後端契約經 `src/web/schemas.py`、`frontend/src/types/contracts.ts` 與 `src/web/static/js/ocr_contracts.js` 同步驗證，`no_footnote` 既有呼叫端無痛相容。
+
+### Related Bug
+
+BUG-022
+
+
 

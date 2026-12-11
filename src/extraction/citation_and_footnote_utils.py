@@ -52,7 +52,30 @@ _FN_MARKER_PARSE_RE = re.compile(r'^\s*' + FN_MARKER_PATTERN + r'\s*')
 _URL_OR_ASCII_TAIL_RE = re.compile(r'https?://[^\s]*$|www\.[^\s]*$|[a-zA-Z]$')
 _CLOSING_FENCE_RE = re.compile(r'(\r?\n:::\s*(?:\[\^p\d+_\d+\]\s*)*)$')
 
-STRONG_MARKER_FAMILIES = frozenset({"circled", "bracket", "superscript", "zhu"})
+STRONG_MARKER_FAMILIES = frozenset({"circled", "bracket", "hex_bracket", "superscript", "zhu"})
+VALID_FOOTNOTE_MODES = frozenset({"none", "auto", "circled", "bracket", "hex_bracket", "superscript"})
+LOCKED_FOOTNOTE_MODES = frozenset({"circled", "bracket", "hex_bracket", "superscript"})
+
+
+def normalize_footnote_mode(footnote_mode: Optional[str], no_footnote: bool = False) -> str:
+    """Normalize user-selected footnote mode with backward compatibility for legacy `no_footnote`."""
+    raw = (footnote_mode or "").strip().lower()
+    if raw in VALID_FOOTNOTE_MODES:
+        return raw
+    if raw in {"off", "disabled", "false"}:
+        return "none"
+    return "none" if no_footnote else "auto"
+
+
+_REV_CIRCLED_MAP: Dict[int, str] = {}
+for _ck, _cv in CIRCLED_MAP.items():
+    _REV_CIRCLED_MAP.setdefault(_cv, _ck)
+
+
+def int_to_unicode_superscript(num: int) -> str:
+    """Convert a positive integer into Unicode superscript digits (e.g. 12 -> '¹²')."""
+    sup_digits = "⁰¹²³⁴⁵⁶⁷⁸⁹"
+    return "".join(sup_digits[int(ch)] for ch in str(abs(int(num))))
 
 _CITATION_PRECEDING_RE = re.compile(
     r'(?:'
@@ -143,9 +166,11 @@ def get_footnote_marker_family(marker_str: str) -> str:
         return "empty"
     if re.match(r'^[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]', m):
         return "circled"
-    if re.match(r'^[\[［〔【]', m):
+    if re.match(r'^[\[［]', m):
         return "bracket"
-    if re.match(r'^[⁰¹²³⁴⁵⁶⁷⁸⁹]', m):
+    if re.match(r'^[〔【]', m):
+        return "hex_bracket"
+    if re.match(r'^[⁰¹²³⁴⁵⁶⁷⁸⁹]', m) or re.fullmatch(r'\d+', m):
         return "superscript"
     if m.startswith("注"):
         return "zhu"
@@ -171,10 +196,15 @@ def is_foreign_author_initial_match(fb_text: str, match: re.Match) -> bool:
 
 
 def is_valid_footnote_split_match(fb_text: str, match: re.Match) -> bool:
-    """Return True if a candidate footnote marker match is not a citation page number, URL segment, or author initial."""
+    """Return True if a candidate footnote marker match is not a citation page number, URL segment, author initial, or alphanumeric layer code (e.g. T221⑦∶21)."""
     m_txt = match.group(1).strip() if match.lastindex else match.group(0).strip()
     if is_foreign_author_initial_match(fb_text, match):
         return False
+    if re.match(r'^[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]$', m_txt):
+        prev_c = fb_text[match.start() - 1] if match.start() > 0 else ""
+        next_c = fb_text[match.end()] if match.end() < len(fb_text) else ""
+        if (prev_c and re.match(r'[A-Za-z0-9]', prev_c)) or (next_c and re.match(r'[∶:/\\\-]', next_c)):
+            return False
     if not _WEAK_CANDIDATE_FULL_RE.fullmatch(m_txt):
         return True
     preceding = fb_text[:match.start()].rstrip()
@@ -212,7 +242,7 @@ def filter_footnote_split_matches(
                 accepted.append(m)
                 locked_family = fam
             elif body_texts is not None and has_body_callout_for_footnote(
-                body_texts, m_txt, _circled_to_int(m_txt)
+                body_texts, m_txt, _circled_to_int(m_txt), locked_family=locked_family
             ):
                 accepted.append(m)
                 locked_family = fam
@@ -223,7 +253,7 @@ def filter_footnote_split_matches(
 
         if fam not in STRONG_MARKER_FAMILIES and not is_line_start:
             if body_texts is not None and not has_body_callout_for_footnote(
-                body_texts, m_txt, _circled_to_int(m_txt)
+                body_texts, m_txt, _circled_to_int(m_txt), locked_family=locked_family
             ):
                 continue
 
@@ -332,20 +362,103 @@ def try_replace_alpha_fallback(text: str, fn_id: int, fn_tag: str) -> Tuple[str,
     return text, False
 
 
+def try_replace_same_family_marker(
+    text: str,
+    marker_str: str,
+    fn_id: int,
+    fn_tag: str,
+    family: str,
+    preceding_context: str = "",
+    use_ocr_weak_check: bool = False,
+    require_citation_at_start: bool = False,
+) -> Tuple[str, bool]:
+    """Replace a footnote marker strictly within `family` (no cross-family leakage)."""
+    if marker_str:
+        new_text, matched = try_replace_primary_marker(
+            text,
+            marker_str,
+            fn_tag,
+            preceding_context=preceding_context,
+            use_ocr_weak_check=use_ocr_weak_check,
+            require_citation_at_start=require_citation_at_start,
+        )
+        if matched:
+            return new_text, True
+
+    if fn_id is None:
+        return text, False
+
+    same_family_variants: List[str] = []
+    if family == "circled":
+        rev = _REV_CIRCLED_MAP.get(int(fn_id))
+        if rev:
+            same_family_variants.append(rev)
+    elif family == "bracket":
+        same_family_variants.extend([f"[{fn_id}]", f"［{fn_id}］", f"[ {fn_id} ]", f"［ {fn_id} ］"])
+    elif family == "hex_bracket":
+        same_family_variants.extend([f"〔{fn_id}〕", f"【{fn_id}】", f"〔 {fn_id} 〕", f"【 {fn_id} 】"])
+    elif family == "superscript":
+        sup_tok = int_to_unicode_superscript(int(fn_id))
+        if sup_tok:
+            same_family_variants.append(sup_tok)
+
+    for var in same_family_variants:
+        if var and var in text:
+            return text.replace(var, fn_tag, 1), True
+
+    return text, False
+
+
 def _replace_fn_markers_in_text(
-    text: str, page_footnotes: list, page_num: int, preceding_context: str = ""
+    text: str,
+    page_footnotes: list,
+    page_num: int,
+    preceding_context: str = "",
+    locked_family: Optional[str] = None,
+    allow_cross_family_fallback: Optional[bool] = None,
 ) -> str:
-    """Replace all recognised footnote marker occurrences in `text` with Pandoc ref-tags."""
+    """Replace recognised footnote marker occurrences in `text` with Pandoc ref-tags.
+
+    When `locked_family` is active or a footnote already uses a strong marker family,
+    cross-family variant/alphabet blind fallbacks are disabled to protect inline citations
+    and alphanumeric labels (e.g. `〔1〕`, `C 型`).
+    """
     for fn in page_footnotes:
+        if fn.get('matched'):
+            continue
         m_str = fn.get('marker', '')
         fn_id = fn.get('id', 1)
         if not m_str and not fn_id:
             continue
+        m_family = get_footnote_marker_family(m_str)
+        if locked_family is not None:
+            if m_family != locked_family and not (not m_str and locked_family not in STRONG_MARKER_FAMILIES):
+                continue
         fn_tag = f"[^p{page_num}_{fn_id}]"
+        effective_family = locked_family or (m_family if m_family != "empty" else None)
+
+        if locked_family is not None or m_family in STRONG_MARKER_FAMILIES:
+            text, matched = try_replace_same_family_marker(
+                text,
+                m_str,
+                fn_id,
+                fn_tag,
+                family=effective_family or m_family,
+                preceding_context=preceding_context,
+            )
+            if matched:
+                fn['matched'] = True
+            continue
+
         text, matched = try_replace_primary_marker(text, m_str, fn_tag, preceding_context=preceding_context)
-        if not matched and fn_id is not None:
+        do_cross = (
+            allow_cross_family_fallback
+            if allow_cross_family_fallback is not None
+            else (locked_family is None and m_family not in STRONG_MARKER_FAMILIES)
+        )
+        if not matched and do_cross and fn_id is not None:
             text, matched = try_replace_variant_marker(text, fn_id, fn_tag)
-        if not matched and fn_id is not None:
+        if not matched and do_cross and fn_id is not None and m_family in {"empty", "alpha"}:
             text, matched = try_replace_alpha_fallback(text, fn_id, fn_tag)
         if matched:
             fn['matched'] = True
@@ -358,15 +471,33 @@ def has_body_callout_for_footnote(
     fn_id: int,
     marker_detector: Any = None,
     use_ocr_weak_check: bool = False,
+    locked_family: Optional[str] = None,
 ) -> bool:
     """Pure non-mutating probe checking whether any body block contains a matching callout for (marker_str, fn_id)."""
     m_clean = (marker_str or "").strip()
     fam = get_footnote_marker_family(m_clean) if m_clean else "empty"
+    if locked_family is not None and fam != "empty" and fam != locked_family:
+        return False
 
     for b_idx, b_txt in enumerate(body_texts):
         if not b_txt:
             continue
         prev_context = body_texts[b_idx - 1].rstrip() if b_idx > 0 else ""
+        effective_family = locked_family or (fam if fam != "empty" else None)
+        if locked_family is not None or fam in STRONG_MARKER_FAMILIES:
+            _, matched = try_replace_same_family_marker(
+                b_txt,
+                m_clean,
+                fn_id,
+                "__Probe__",
+                family=effective_family or fam,
+                preceding_context=prev_context,
+                use_ocr_weak_check=use_ocr_weak_check,
+                require_citation_at_start=use_ocr_weak_check,
+            )
+            if matched:
+                return True
+            continue
         if m_clean:
             _, matched = try_replace_primary_marker(
                 b_txt,
@@ -386,7 +517,7 @@ def has_body_callout_for_footnote(
             if marker_detector is not None:
                 if any(d.number == fn_id for d in marker_detector.detect(b_txt, "auto")):
                     return True
-            if fam == "alpha" or (not m_clean and marker_detector is None):
+            if fam in {"alpha", "empty"} and marker_detector is None:
                 _, matched = try_replace_alpha_fallback(b_txt, fn_id, "__Probe__")
                 if matched:
                     return True

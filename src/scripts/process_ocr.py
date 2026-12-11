@@ -11,7 +11,7 @@ import json
 import time
 from functools import lru_cache
 import unicodedata
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -25,14 +25,19 @@ from config import PATHS
 from src.extraction.contracts import MISSING_GLYPH_TOKEN, RARE_CHAR_CONF_THRESHOLD
 from src.utils.path_helper import strip_known_doc_extension
 from src.extraction.citation_and_footnote_utils import (
+    LOCKED_FOOTNOTE_MODES,
+    STRONG_MARKER_FAMILIES,
     append_footnote_tag_inside_markdown_block,
     filter_footnote_split_matches,
     get_footnote_marker_family,
+    has_body_callout_for_footnote,
     has_ocr_marker_match_in_block,
     is_citation_continuation_marker,
     is_strong_citation_text,
+    normalize_footnote_mode,
     try_replace_alpha_fallback,
     try_replace_primary_marker,
+    try_replace_same_family_marker,
 )
 
 # Dynamic Hardware Accelerator Configuration (CPU <-> CUDA) — Lazy Loaded
@@ -1629,17 +1634,22 @@ def _resolve_ocr_marker_number(marker_str: str) -> int:
     return int(digits[0]) if digits else 1
 
 
-def parse_footnote_entries(text):
+def parse_footnote_entries(text, locked_family: Optional[str] = None):
     """
     Parse one or more footnote entries from a footnote block text.
-    Supports circled numbers (①..㊿), brackets ([1]), superscript digits,
-    '注1:', '(1)', '1.' prefixes.
+    Supports circled numbers (①..㊿), brackets ([1], 〔1〕), superscript digits,
+    '注1:', '(1)', '1.' prefixes, optionally locked to a single `locked_family`.
     """
     if not text or not text.strip():
         return []
 
     raw_matches = list(_OCR_FOOTNOTE_ENTRY_PATTERN.finditer(text))
-    matches, _ = filter_footnote_split_matches(text, raw_matches)
+    matches, _ = filter_footnote_split_matches(text, raw_matches, active_family=locked_family)
+    if not matches and locked_family == "superscript":
+        m_sup = re.match(r'^(\s*)(\d{1,3})\s+(?=[^\d])', text)
+        if m_sup and not re.match(r'^\s*(?:18|19|20)\d{2}\b', text):
+            num_val = int(m_sup.group(2))
+            return [{"id": num_val, "raw_marker": m_sup.group(2), "content": text[m_sup.end():].strip()}]
     if not matches:
         return [{"id": 1, "raw_marker": "", "content": text.strip()}]
 
@@ -1907,23 +1917,39 @@ def _render_ocr_body_blocks(blocks_with_idx: list[dict]) -> list[dict]:
 
 
 def _classify_ocr_footnote_entry(
-    entry: dict, initial_body_texts: list[str], page_num: int, audit_records: list
+    entry: dict,
+    initial_body_texts: list[str],
+    page_num: int,
+    audit_records: list,
+    locked_family: Optional[str] = None,
 ) -> bool:
     _ensure_detectors_loaded()
     md_cls = globals().get("MarkerDetector")
     fn_id = entry["id"]
     marker_str = entry["raw_marker"]
-    content = entry["content"]
-    matched = any(
-        has_ocr_marker_match_in_block(
-            b_txt,
+    m_fam = get_footnote_marker_family(marker_str)
+    if locked_family is not None and m_fam != "empty" and m_fam != locked_family:
+        return False
+    if locked_family is not None or m_fam in STRONG_MARKER_FAMILIES:
+        matched = has_body_callout_for_footnote(
+            initial_body_texts,
             marker_str,
             fn_id,
-            prev_context=initial_body_texts[b_idx - 1].rstrip() if b_idx > 0 else "",
-            marker_detector=md_cls,
+            marker_detector=None,
+            use_ocr_weak_check=True,
+            locked_family=locked_family or (m_fam if m_fam != "empty" else None),
         )
-        for b_idx, b_txt in enumerate(initial_body_texts)
-    )
+    else:
+        matched = any(
+            has_ocr_marker_match_in_block(
+                b_txt,
+                marker_str,
+                fn_id,
+                prev_context=initial_body_texts[b_idx - 1].rstrip() if b_idx > 0 else "",
+                marker_detector=md_cls,
+            )
+            for b_idx, b_txt in enumerate(initial_body_texts)
+        )
     if matched:
         entry["is_fallback_citation"] = False
         audit_records.append({
@@ -1937,16 +1963,28 @@ def _classify_ocr_footnote_entry(
 
 
 def _resolve_ocr_candidate_footnotes(
-    indexed_blocks: list[dict], page_num: int, previous_open_footnote: Any, audit_records: list
+    indexed_blocks: list[dict],
+    page_num: int,
+    previous_open_footnote: Any,
+    audit_records: list,
+    locked_family: Optional[str] = None,
+    orphan_entries_out: Optional[list[dict]] = None,
 ) -> tuple[list[dict], Any]:
     candidate_fn_items = [item for item in indexed_blocks if item["is_candidate_fn"]]
-    initial_body_texts = [item["block"].get("surya_text", "") for item in indexed_blocks if not item["is_candidate_fn"]]
+    initial_body_texts = [
+        item["block"].get("surya_text", "")
+        for item in indexed_blocks
+        if not item["is_candidate_fn"]
+        and item["block"].get("original_label", "").lower() != "table"
+        and item["block"].get("type") != "Table"
+    ]
     final_footnotes: list[dict] = []
+    seen_ids: set[int] = set()
     new_open_footnote = None
 
     for fn_item in candidate_fn_items:
         blk_txt = extract_block_text(fn_item["block"]).strip()
-        entries = parse_footnote_entries(blk_txt)
+        entries = parse_footnote_entries(blk_txt, locked_family=locked_family)
         if entries and not entries[0]["raw_marker"] and previous_open_footnote:
             previous_open_footnote["content"] += " " + entries[0]["content"]
             audit_records.append({
@@ -1957,22 +1995,74 @@ def _resolve_ocr_candidate_footnotes(
             })
             entries = entries[1:]
 
-        valid_entries = [
-            e for e in entries if _classify_ocr_footnote_entry(e, initial_body_texts, page_num, audit_records)
-        ]
-        if valid_entries:
+        valid_entries: list[dict] = []
+        orphan_in_blk: list[dict] = []
+        for e in entries:
+            e_id = int(e.get("id") or 1)
+            if e_id not in seen_ids and _classify_ocr_footnote_entry(
+                e, initial_body_texts, page_num, audit_records, locked_family=locked_family
+            ):
+                seen_ids.add(e_id)
+                valid_entries.append(e)
+            else:
+                orphan_in_blk.append(e)
+
+        if valid_entries and not orphan_in_blk:
             final_footnotes.extend(valid_entries)
             new_open_footnote = valid_entries[-1]
+        elif valid_entries and orphan_in_blk:
+            final_footnotes.extend(valid_entries)
+            new_open_footnote = valid_entries[-1]
+            if orphan_entries_out is not None:
+                for orph in orphan_in_blk:
+                    orphan_entries_out.append(orph)
+                    audit_records.append({
+                        "page": page_num,
+                        "type": "ORPHAN",
+                        "id": orph.get("id", 0),
+                        "msg": f"頁底孤立注釋 [{orph.get('id', '')}] 正文無對應上標，已原位保留於頁末內文。",
+                    })
         else:
             fn_item["is_candidate_fn"] = False
+            if fn_item["block"].get("original_label", "").lower() == "footnote":
+                audit_records.append({
+                    "page": page_num,
+                    "type": "ORPHAN",
+                    "id": entries[0].get("id", 0) if entries else 0,
+                    "msg": f"頁底孤立注釋正文無對應上標，已原位保留於頁末內文：{(blk_txt or '')[:40]}",
+                })
 
     return final_footnotes, new_open_footnote
 
 
 def _replace_ocr_footnote_in_item(
-    p_item: dict, marker_str: str, fn_id: int, fn_ref_tag: str, prev_context: str
+    p_item: dict,
+    marker_str: str,
+    fn_id: int,
+    fn_ref_tag: str,
+    prev_context: str,
+    locked_family: Optional[str] = None,
 ) -> bool:
     _ensure_detectors_loaded()
+    m_fam = get_footnote_marker_family(marker_str)
+    if locked_family is not None and m_fam != "empty" and m_fam != locked_family:
+        return False
+    if locked_family is not None or m_fam in STRONG_MARKER_FAMILIES:
+        new_md, replaced = try_replace_same_family_marker(
+            p_item["md"],
+            marker_str,
+            fn_id,
+            fn_ref_tag,
+            family=locked_family or (m_fam if m_fam != "empty" else "circled"),
+            preceding_context=prev_context,
+            use_ocr_weak_check=True,
+            require_citation_at_start=True,
+        )
+        if replaced:
+            p_item["md"] = new_md
+            return True
+        return False
+
     new_md, replaced = try_replace_primary_marker(
         p_item["md"],
         marker_str,
@@ -2007,20 +2097,36 @@ def _attach_ocr_fallback_footnote(rendered_body: list[dict], fn_id: int, fn_ref_
 
 
 def _apply_ocr_footnotes_to_rendered_body(
-    rendered_body: list[dict], final_footnotes: list[dict], page_num: int
-) -> None:
+    rendered_body: list[dict],
+    final_footnotes: list[dict],
+    page_num: int,
+    locked_family: Optional[str] = None,
+) -> list[dict]:
+    kept_footnotes: list[dict] = []
     for fn in final_footnotes:
         fn_id = fn["id"]
         marker_str = fn["raw_marker"]
         fn_ref_tag = f"[^p{page_num}_{fn_id}]"
         replaced = False
         for p_idx, p_item in enumerate(rendered_body):
+            blk = p_item.get("block", {})
+            if blk.get("original_label", "").lower() == "table" or blk.get("type") == "Table":
+                continue
             prev_context = rendered_body[p_idx - 1]["md"].rstrip() if p_idx > 0 else ""
-            if _replace_ocr_footnote_in_item(p_item, marker_str, fn_id, fn_ref_tag, prev_context):
+            if _replace_ocr_footnote_in_item(
+                p_item, marker_str, fn_id, fn_ref_tag, prev_context, locked_family=locked_family
+            ):
                 replaced = True
                 break
-        if not replaced and fn.get("is_fallback_citation"):
-            _attach_ocr_fallback_footnote(rendered_body, fn_id, fn_ref_tag)
+        if replaced:
+            kept_footnotes.append(fn)
+        else:
+            raw_m = str(fn.get("raw_marker", "")).strip()
+            raw_c = str(fn.get("content", "")).strip()
+            plain_para = f"{raw_m} {raw_c}".strip() if (raw_m and raw_c) else (raw_m or raw_c)
+            if plain_para:
+                rendered_body.append({"orig_idx": 10000 + len(rendered_body), "block": {}, "md": plain_para})
+    return kept_footnotes
 
 
 def process_page_footnotes(
@@ -2030,7 +2136,8 @@ def process_page_footnotes(
     audit_records,
     style_mapping=None,
     no_footnote=False,
-    enable_footnotes: bool = True
+    enable_footnotes: bool = True,
+    footnote_mode: Optional[str] = None,
 ):
     """
     Process layout blocks of a single page (text, tables, figures & optional footnotes ONLY):
@@ -2041,7 +2148,9 @@ def process_page_footnotes(
     Image extraction is handled separately by pdf_image_extractor.py.
     """
     _ = style_mapping
-    effective_footnotes = enable_footnotes and not no_footnote
+    eff_mode = normalize_footnote_mode(footnote_mode, no_footnote=bool(no_footnote or (not enable_footnotes)))
+    effective_footnotes = eff_mode != "none"
+    locked_family: Optional[str] = eff_mode if eff_mode in LOCKED_FOOTNOTE_MODES else None
 
     _ensure_detectors_loaded()
     page_size = page_info.get("page_size", [1000, 1000])
@@ -2057,8 +2166,14 @@ def process_page_footnotes(
         for idx, block in enumerate(para_blocks)
     ]
 
+    orphan_entries: list[dict] = []
     final_footnotes, new_open_footnote = _resolve_ocr_candidate_footnotes(
-        indexed_blocks, page_num, previous_open_footnote, audit_records
+        indexed_blocks,
+        page_num,
+        previous_open_footnote,
+        audit_records,
+        locked_family=locked_family,
+        orphan_entries_out=orphan_entries,
     )
 
     final_body_items = sorted(
@@ -2067,7 +2182,15 @@ def process_page_footnotes(
     )
     rendered_body = _render_ocr_body_blocks(final_body_items)
 
-    _apply_ocr_footnotes_to_rendered_body(rendered_body, final_footnotes, page_num)
+    final_footnotes = _apply_ocr_footnotes_to_rendered_body(
+        rendered_body, final_footnotes, page_num, locked_family=locked_family
+    )
+    for orph in orphan_entries:
+        raw_m = str(orph.get("raw_marker", "")).strip()
+        raw_c = str(orph.get("content", "")).strip()
+        plain_para = f"{raw_m} {raw_c}".strip() if (raw_m and raw_c) else (raw_m or raw_c)
+        if plain_para:
+            rendered_body.append({"orig_idx": 10000 + len(rendered_body), "block": {}, "md": plain_para})
 
     body_markdown_list = [
         {"orig_idx": item["orig_idx"], "md": item["md"], "block": item.get("block", {})}
@@ -2083,13 +2206,14 @@ def generate_audit_report(pdf_name, total_pages, audit_records, report_path):
     fn_records = [
         r
         for r in (audit_records or [])
-        if isinstance(r, dict) and r.get("type") in ("MATCHED", "FALLBACK", "CONTINUATION")
+        if isinstance(r, dict) and r.get("type") in ("MATCHED", "FALLBACK", "CONTINUATION", "ORPHAN")
     ]
     total_fns = len([r for r in fn_records if r.get("type") in ("MATCHED", "FALLBACK")])
     matched_fns = len([r for r in fn_records if r.get("type") == "MATCHED"])
     fallback_fns = len([r for r in fn_records if r.get("type") == "FALLBACK"])
     continuation_fns = len([r for r in fn_records if r.get("type") == "CONTINUATION"])
-    warning_fns = len([r for r in fn_records if r.get("type") == "FALLBACK"])
+    orphan_fns = len([r for r in fn_records if r.get("type") == "ORPHAN"])
+    warning_fns = fallback_fns + orphan_fns
 
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -3018,11 +3142,16 @@ def main(args=None):
         parser.add_argument("--style_mapping_file", type=str, default=None, help="Path to JSON file for heading style mapping")
         parser.add_argument("--image_dir", type=str, default=None, help="Directory containing pre-extracted images")
         parser.add_argument("--no_footnote", action="store_true", help="Disable footnote extraction and keep all blocks as body text")
+        parser.add_argument("--footnote_mode", type=str, default=None, help="Footnote mode: none, auto, circled, bracket, hex_bracket, superscript")
         parser.add_argument("--output_stem", type=str, default=None, help="Stem name for output files")
         args = parser.parse_args()
-    
-    enable_footnotes = not getattr(args, "no_footnote", False)
-    no_footnote = not enable_footnotes
+
+    footnote_mode = normalize_footnote_mode(
+        getattr(args, "footnote_mode", None),
+        no_footnote=bool(getattr(args, "no_footnote", False)),
+    )
+    enable_footnotes = footnote_mode != "none"
+    no_footnote = footnote_mode == "none"
     style_mapping = {}
     style_mapping_file = getattr(args, "style_mapping_file", None)
     if style_mapping_file and os.path.exists(style_mapping_file):
@@ -3143,6 +3272,7 @@ def main(args=None):
                         style_mapping,
                         enable_footnotes=enable_footnotes,
                         no_footnote=no_footnote,
+                        footnote_mode=footnote_mode,
                     )
                     pages_data.append({
                         "page_num": page_num,

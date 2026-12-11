@@ -143,6 +143,9 @@ _fonts_json: Optional[str] = _DEFAULT_CONFIG_FONTS_JSON
 from src.extraction.citation_and_footnote_utils import (
     CIRCLED_MAP,
     FN_MARKER_PATTERN,
+    LOCKED_FOOTNOTE_MODES,
+    STRONG_MARKER_FAMILIES,
+    VALID_FOOTNOTE_MODES,
     _CITATION_PRECEDING_RE,
     _DIGITS_RE,
     _FN_MARKER_PARSE_RE,
@@ -154,10 +157,13 @@ from src.extraction.citation_and_footnote_utils import (
     _replace_fn_markers_in_text,
     append_footnote_tag_inside_markdown_block,
     filter_footnote_split_matches,
+    get_footnote_marker_family,
     has_body_callout_for_footnote,
+    int_to_unicode_superscript,
     is_citation_continuation_marker,
     is_strong_citation_text,
-    try_replace_alpha_fallback,
+    normalize_footnote_mode,
+    try_replace_same_family_marker,
 )
 
 _PAGE_HEADER_PATTERNS = [
@@ -781,22 +787,12 @@ def _table_to_markdown_and_notes(
         cleaned_rows, note_paragraphs = split_trailing_table_notes(cleaned_rows, table_obj=table)
 
     if not cleaned_rows:
-        return "", [
-            _replace_fn_markers_in_text(np_txt, page_footnotes, page_num)
-            for np_txt in note_paragraphs
-            if np_txt.strip()
-        ]
+        return "", [np_txt for np_txt in note_paragraphs if np_txt.strip()]
 
-    # Replace footnote markers inside cells and detached note paragraphs
-    fn_rows = [
-        [_replace_fn_markers_in_text(cell_text, page_footnotes, page_num) for cell_text in row]
-        for row in cleaned_rows
-    ]
-    fn_notes = [
-        _replace_fn_markers_in_text(np_txt, page_footnotes, page_num)
-        for np_txt in note_paragraphs
-        if np_txt.strip()
-    ]
+    # Preserve superscripts inside table cells and detached table notes in-place
+    # (never extract or pair table superscripts / table notes as page-bottom footnotes)
+    fn_rows = cleaned_rows
+    fn_notes = [np_txt for np_txt in note_paragraphs if np_txt.strip()]
 
     if build_table_span_grid is not None and render_span_grid_to_html is not None:
         span_grid, has_merges = build_table_span_grid(fn_rows, table_obj=table)
@@ -967,16 +963,36 @@ def _block_last_line_core_y1(block: Dict[str, Any]) -> float:
     return _pymupdf_line_core_y_bounds(lines[-1], bbox)[1]
 
 
+def _block_first_line_x0(block: Dict[str, Any]) -> float:
+    """Return first non-empty line's x0 so multi-line wrapped tails extending left do not invert row sorting."""
+    bbox = block.get("bbox", [0, 0, 0, 0])
+    fallback_x0 = float(bbox[0]) if len(bbox) >= 1 else 0.0
+    lines = block.get("lines")
+    if lines is None and isinstance(block.get("data"), dict):
+        lines = block["data"].get("lines")
+    if not lines:
+        return fallback_x0
+    for ln in lines:
+        ln_txt = "".join(s.get("text", "") for s in ln.get("spans", [])).strip()
+        if ln_txt:
+            lb = ln.get("bbox")
+            if lb and len(lb) >= 1:
+                return float(lb[0])
+            break
+    return fallback_x0
+
+
 def _sort_blocks_by_row_and_x(blocks: List[Dict[str, Any]], y_tol: float = 5.0) -> List[Dict[str, Any]]:
     """Cluster blocks into horizontal bands within y_tol (by top baseline anchor) and sort left-to-right."""
     if len(blocks) <= 1:
         return list(blocks)
     y_keys = {id(b): _block_first_line_core_y0(b) for b in blocks}
+    x_keys = {id(b): _block_first_line_x0(b) for b in blocks}
     by_y = sorted(
         blocks,
         key=lambda b: (
             y_keys[id(b)],
-            b.get("bbox", [0, 0, 0, 0])[0],
+            x_keys[id(b)],
         ),
     )
     rows: List[List[Dict[str, Any]]] = []
@@ -990,7 +1006,7 @@ def _sort_blocks_by_row_and_x(blocks: List[Dict[str, Any]], y_tol: float = 5.0) 
             row_anchors.append(yk)
     ordered: List[Dict[str, Any]] = []
     for r in rows:
-        r.sort(key=lambda b: b.get("bbox", [0, 0, 0, 0])[0])
+        r.sort(key=lambda b: x_keys[id(b)])
         ordered.extend(r)
     return ordered
 
@@ -1427,12 +1443,110 @@ def _detect_footnote_separator_y(
     return min(candidates) if candidates else None
 
 
+_TABLE_NOTE_PREFIX_RE = re.compile(
+    r'^(?:注\s*[：:]|表注\s*[：:]|附注\s*[：:]|说明\s*[：:]|說明\s*[：:]|资料来源\s*[：:]|資料來源\s*[：:]|[\u2460-\u24ff]|[\[［〔【]\s*\d+\s*[\]］〕】]|\(\s*\d+\s*\))'
+)
+
+
+def _find_trailing_table_note_block_ids(
+    blocks: List[Dict[str, Any]],
+    table_bboxes: List[Any],
+    raw_body_size: float,
+    fn_rule_y: Optional[float] = None,
+) -> Set[int]:
+    """Identify table-note blocks situated immediately beneath table borders so their markers stay in-place."""
+    if not table_bboxes or not blocks:
+        return set()
+    note_ids: Set[int] = set()
+    sorted_text_blocks = sorted(
+        [b for b in blocks if b.get("type") == 0],
+        key=lambda b: float(b.get("bbox", [0, 0, 0, 0])[1]),
+    )
+    anchor_boxes: List[Tuple[float, float, float, float]] = [
+        (float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])) for tb in table_bboxes
+    ]
+    for b in sorted_text_blocks:
+        bx0, by0, bx1, by1 = [float(v) for v in b.get("bbox", [0, 0, 0, 0])[:4]]
+        if _block_overlaps_any_table(table_bboxes, (bx0, by0, bx1, by1)):
+            continue
+        if fn_rule_y is not None and by0 >= fn_rule_y - 4.0:
+            continue
+        txt = "".join(s.get("text", "") for l in b.get("lines", []) for s in l.get("spans", [])).strip()
+        if not txt or _FIG_CAPTION_PREFIX_RE.match(txt) or _is_standard_regex_heading_text(txt):
+            continue
+        weighted_sz_sum = 0.0
+        char_len_sum = 0
+        for l in b.get("lines", []):
+            for s in l.get("spans", []):
+                st = (s.get("text") or "").strip()
+                if st:
+                    weighted_sz_sum += float(s.get("size") or 0.0) * len(st)
+                    char_len_sum += len(st)
+        if char_len_sum <= 0:
+            continue
+        avg_sz = weighted_sz_sum / char_len_sum
+        is_small = avg_sz <= raw_body_size - 0.9
+        is_note_prefix = bool(_TABLE_NOTE_PREFIX_RE.match(txt))
+        if not (is_small or is_note_prefix):
+            continue
+        for a_idx, (ax0, ay0, ax1, ay1) in enumerate(anchor_boxes):
+            if not _x_intervals_overlap(ax0 - 15.0, ax1 + 15.0, bx0, bx1, tol=0.0):
+                continue
+            gap = by0 - ay1
+            max_gap = max(24.0, raw_body_size * 2.4) if a_idx < len(table_bboxes) else max(12.0, raw_body_size * 1.2)
+            if -4.0 <= gap <= max_gap:
+                note_ids.add(id(b))
+                anchor_boxes.append((bx0, by0, bx1, by1))
+                break
+    return note_ids
+
+
+def _block_starts_with_locked_marker(
+    block: Dict[str, Any],
+    block_text: str,
+    locked_family: Optional[str],
+    raw_body_size: float,
+) -> bool:
+    """Return True if block starts with a footnote marker belonging to `locked_family` (or any marker if unlocked)."""
+    m = _STARTS_WITH_FN_MARKER_RE.match(block_text)
+    if locked_family is None:
+        return bool(m) and not _H3_DECIMAL_RE.match(block_text) and not _H2_DECIMAL_RE.match(block_text)
+    if m:
+        m_txt = m.group(1).strip()
+        if get_footnote_marker_family(m_txt) == locked_family:
+            return True
+    if locked_family == "superscript":
+        spans = [
+            s for l in block.get("lines", []) for s in l.get("spans", [])
+            if (s.get("text") or "").strip()
+        ]
+        if spans:
+            first_txt = str(spans[0].get("text") or "").strip()
+            first_sz = float(spans[0].get("size") or raw_body_size)
+            first_flags = int(spans[0].get("flags") or 0)
+            if re.fullmatch(r'\d{1,3}', first_txt) and ((first_flags & 1) or first_sz <= raw_body_size * 0.88):
+                return True
+        if re.match(r'^\s*\d{1,3}(?=\s+[^\d])', block_text) and not re.match(r'^\s*(?:18|19|20)\d{2}\b', block_text):
+            return True
+    return False
+
+
 def _is_footnote_sized_block(
     block: Dict[str, Any],
     raw_body_size: float,
     font_role_map: Optional[Dict[str, Any]] = None,
+    *,
+    fn_rule_y: Optional[float] = None,
+    block_text: str = "",
+    footnote_blocks: Optional[List[Dict[str, Any]]] = None,
+    locked_family: Optional[str] = None,
 ) -> bool:
-    """Require block font size strictly smaller than actual body size (>= 0.95pt gap) and not user-mapped heading/caption."""
+    """Require block font size strictly smaller than actual body size (>= 0.95pt gap) and not user-mapped heading/caption.
+
+    Below an explicit `fn_rule_y` separator, tolerate local rare-glyph font-size inflation
+    (`min(sizes) <= raw_body_size - 0.95` and `avg_size <= raw_body_size + 0.5`) when the block
+    starts with the active marker family or continues a footnote below the rule.
+    """
     sizes = [
         float(s.get("size") or 0.0)
         for l in block.get("lines", [])
@@ -1441,14 +1555,23 @@ def _is_footnote_sized_block(
     ]
     if not sizes:
         return False
-    avg_size = sum(sizes) / len(sizes)
-    if avg_size > raw_body_size - 0.95:
-        return False
     if font_role_map:
         mapped_role, _, _ = _lookup_block_font_mapping(block.get("lines", []), font_role_map, is_toc_line=False)
         if mapped_role in {"H1", "H2", "H3", "H4", "圖說", "图说"}:
             return False
-    return True
+
+    avg_size = sum(sizes) / len(sizes)
+    if avg_size <= raw_body_size - 0.95:
+        return True
+
+    if fn_rule_y is not None:
+        bbox = block.get("bbox", [0, 0, 0, 0])
+        core_y0 = _block_first_line_core_y0(block)
+        is_below_rule = bool(float(bbox[1]) >= fn_rule_y - 4.0 or core_y0 >= fn_rule_y - 2.5)
+        if is_below_rule and avg_size <= raw_body_size + 0.5 and min(sizes) <= raw_body_size - 0.95:
+            if _block_starts_with_locked_marker(block, block_text, locked_family, raw_body_size) or bool(footnote_blocks):
+                return True
+    return False
 
 
 def _is_vector_footnote_candidate(
@@ -1465,8 +1588,9 @@ def _is_vector_footnote_candidate(
     fn_rule_y: Optional[float] = None,
     col_bounds: Optional[Tuple[float, float]] = None,
     crop_info: Optional[Dict[str, Any]] = None,
+    locked_family: Optional[str] = None,
 ) -> bool:
-    if not enable_footnotes:
+    if not enable_footnotes or block.get("_is_table_note"):
         return False
     eff_body_size = float(raw_body_size if raw_body_size is not None else body_size)
     bbox = block.get("bbox", [0, 0, 0, 0])
@@ -1479,7 +1603,15 @@ def _is_vector_footnote_candidate(
         crop_right=bool(c_info.get("crop_right", False)),
     ):
         return False
-    if not _is_footnote_sized_block(block, eff_body_size, font_role_map=font_role_map):
+    if not _is_footnote_sized_block(
+        block,
+        eff_body_size,
+        font_role_map=font_role_map,
+        fn_rule_y=fn_rule_y,
+        block_text=block_text,
+        footnote_blocks=footnote_blocks,
+        locked_family=locked_family,
+    ):
         return False
 
     if fn_rule_y is not None:
@@ -1492,8 +1624,7 @@ def _is_vector_footnote_candidate(
     if orig_y0_ratio < 0.50:
         return False
 
-    starts_with_fn = bool(_STARTS_WITH_FN_MARKER_RE.match(block_text))
-    if starts_with_fn and not _H3_DECIMAL_RE.match(block_text) and not _H2_DECIMAL_RE.match(block_text):
+    if _block_starts_with_locked_marker(block, block_text, locked_family, eff_body_size):
         return True
     if footnote_blocks:
         cur_y0 = _block_first_line_core_y0(block)
@@ -1524,6 +1655,7 @@ def _partition_page_blocks(
     fn_rule_y: Optional[float] = None,
     col_bounds: Optional[Tuple[float, float]] = None,
     crop_info: Optional[Dict[str, Any]] = None,
+    locked_family: Optional[str] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
     body_blocks: List[Dict[str, Any]] = []
     footnote_blocks: List[Dict[str, Any]] = []
@@ -1536,6 +1668,10 @@ def _partition_page_blocks(
     crop_right = bool(c_info.get("crop_right", False))
     eff_col_bounds = col_bounds if col_bounds is not None else _estimate_body_column_x_bounds(
         blocks, page_w, page_h=page_h, is_cropped=is_cropped
+    )
+    eff_raw_size = float(raw_body_size if raw_body_size is not None else body_size)
+    table_note_ids = _find_trailing_table_note_block_ids(
+        blocks, table_bboxes, eff_raw_size, fn_rule_y=fn_rule_y
     )
 
     for b in blocks:
@@ -1576,6 +1712,11 @@ def _partition_page_blocks(
             continue
         if table_bboxes and _block_overlaps_any_table(table_bboxes, bbox):
             continue
+        if id(b) in table_note_ids:
+            nb = dict(b)
+            nb["_is_table_note"] = True
+            body_blocks.append(nb)
+            continue
         if _is_vector_footnote_candidate(
             b,
             block_text,
@@ -1589,6 +1730,7 @@ def _partition_page_blocks(
             fn_rule_y=fn_rule_y,
             col_bounds=eff_col_bounds,
             crop_info=c_info,
+            locked_family=locked_family,
         ):
             footnote_blocks.append(b)
         else:
@@ -1601,11 +1743,29 @@ def _split_footnote_block_into_parts(
     fb_text: str,
     active_family: Optional[str] = None,
     body_texts: Optional[Sequence[str]] = None,
+    fb_block: Optional[Dict[str, Any]] = None,
 ) -> Tuple[List[str], Optional[str]]:
     raw_matches = list(_FN_MARKER_SPLIT_RE.finditer(fb_text))
     valid_matches, new_family = filter_footnote_split_matches(
         fb_text, raw_matches, active_family=active_family, body_texts=body_texts
     )
+    if not valid_matches and active_family == "superscript":
+        m_sup = re.match(r'^(\s*)(\d{1,3})(?:\s+|(?=[A-Za-z\u4e00-\u9fff]))', fb_text)
+        if m_sup and not re.match(r'^\s*(?:18|19|20)\d{2}\b', fb_text):
+            return [m_sup.group(1), m_sup.group(2), fb_text[m_sup.end():]], "superscript"
+        if fb_block is not None:
+            spans = [
+                s for l in fb_block.get("lines", []) for s in l.get("spans", [])
+                if (s.get("text") or "").strip()
+            ]
+            if len(spans) >= 2:
+                f_txt = str(spans[0].get("text") or "").strip()
+                f_sz = float(spans[0].get("size") or 0.0)
+                rest_sz = float(spans[1].get("size") or f_sz or 10.0)
+                if re.fullmatch(r'\d{1,3}', f_txt) and ((int(spans[0].get("flags") or 0) & 1) or f_sz <= rest_sz * 0.88):
+                    pos = fb_text.find(f_txt)
+                    if pos != -1:
+                        return [fb_text[:pos], f_txt, fb_text[pos + len(f_txt):]], "superscript"
     parts: List[str] = []
     last_end = 0
     for m in valid_matches:
@@ -1640,19 +1800,22 @@ def _consume_footnote_prefix(
 def _parse_page_footnotes_from_blocks(
     footnote_blocks: List[Dict[str, Any]],
     body_texts: Optional[Sequence[str]] = None,
+    locked_family: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     page_footnotes: List[Dict[str, Any]] = []
     current_fn_entry: Optional[Dict[str, Any]] = None
-    active_family: Optional[str] = None
+    active_family: Optional[str] = locked_family
     sorted_blocks = _sort_blocks_by_row_and_x(footnote_blocks, y_tol=5.0)
 
     for fb in sorted_blocks:
         fb_text = "".join(s.get("text", "") for l in fb.get("lines", []) for s in l.get("spans", [])).strip()
         if not fb_text:
             continue
-        parts, active_family = _split_footnote_block_into_parts(
-            fb_text, active_family=active_family, body_texts=body_texts
+        parts, new_family = _split_footnote_block_into_parts(
+            fb_text, active_family=active_family, body_texts=body_texts, fb_block=fb
         )
+        if locked_family is None and new_family is not None:
+            active_family = new_family
         current_fn_entry = _consume_footnote_prefix(parts[0], current_fn_entry, fb=fb)
 
         for i in range(1, len(parts), 2):
@@ -1814,10 +1977,11 @@ def _attach_detached_superscript_footnotes(
     body_blocks: List[Dict[str, Any]],
     body_size: float,
     page_footnotes: List[Dict[str, Any]],
+    locked_family: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
     僅在當頁存在頁底腳注時，將 PDF 行尾或行中被單獨切出的上標腳注區塊（如 [4]）精準黏回原句位置；
-    嚴格排除數學指數、化學價數、度量單位（如 m²、10³）與非當頁腳注編號。
+    嚴格排除數學指數、化學價數、度量單位（如 m²、10³）、表注與非當頁腳注編號。
     """
     if len(body_blocks) < 2 or not page_footnotes:
         return body_blocks
@@ -1830,13 +1994,21 @@ def _attach_detached_superscript_footnotes(
 
     detached_indices: Set[int] = set()
     for i, b in enumerate(body_blocks):
+        if b.get("_is_table_note"):
+            continue
         lines = b.get("lines", [])
         if len(lines) != 1:
             continue
         spans = lines[0].get("spans", [])
         txt = "".join(s.get("text", "") for s in spans).strip()
-        if not _STANDALONE_FN_CALLOUT_RE.match(txt):
+        is_std_callout = bool(_STANDALONE_FN_CALLOUT_RE.match(txt))
+        is_sup_ascii_digit = bool(locked_family == "superscript" and re.fullmatch(r'\d{1,3}', txt))
+        if not (is_std_callout or is_sup_ascii_digit):
             continue
+        if locked_family is not None:
+            m_fam = get_footnote_marker_family(txt)
+            if m_fam != locked_family:
+                continue
 
         # 防呆鎖 1：標記對應的數字必須確實存在於當頁頁底腳注清單中
         cand_id = _circled_to_int(txt)
@@ -1851,12 +2023,12 @@ def _attach_detached_superscript_footnotes(
         b_bbox = b.get("bbox", [0.0, 0.0, 0.0, 0.0])
         bx0, by0, bx1, by1 = float(b_bbox[0]), float(b_bbox[1]), float(b_bbox[2]), float(b_bbox[3])
         by_mid = (by0 + by1) * 0.5
-        is_pure_sup_digit = _PURE_SUP_DIGITS_RE.match(txt) is not None
+        is_pure_sup_digit = bool(_PURE_SUP_DIGITS_RE.match(txt) or is_sup_ascii_digit)
 
         best_target: Optional[Tuple[Dict[str, Any], Dict[str, Any], int]] = None
         best_dist = 1e9
         for j, tgt_b in enumerate(body_blocks):
-            if i == j or j in detached_indices:
+            if i == j or j in detached_indices or tgt_b.get("_is_table_note"):
                 continue
             for tgt_ln in tgt_b.get("lines", []):
                 tb = tgt_ln.get("bbox") or tgt_b.get("bbox", [0.0, 0.0, 0.0, 0.0])
@@ -1893,12 +2065,92 @@ def _attach_detached_superscript_footnotes(
         return body_blocks
     return [b for idx, b in enumerate(body_blocks) if idx not in detached_indices]
 
+def _collect_protected_wrap_caption_block_ids(
+    body_blocks: List[Dict[str, Any]],
+    figure_blocks: Optional[List[Dict[str, Any]]],
+    body_size: float,
+    page_w: float,
+) -> Set[int]:
+    """Identify wrap-around figure caption blocks so `stitch_physical_lines` never stitches them onto adjacent prose."""
+    if not body_blocks or not figure_blocks:
+        return set()
+    cap_ids: Set[int] = set()
+    for fig in figure_blocks:
+        fb = fig.get("bbox", [0.0, 0.0, 0.0, 0.0])
+        fx0, fy0, fx1, fy1 = float(fb[0]), float(fb[1]), float(fb[2]), float(fb[3])
+        fw = fx1 - fx0
+        if fw <= 0.0 or fw >= page_w * 0.72:
+            continue
+        left_prose_x1: List[float] = []
+        right_prose_x0: List[float] = []
+        for bb in body_blocks:
+            bx0, by0, bx1, by1 = [float(v) for v in bb.get("bbox", [0.0, 0.0, 0.0, 0.0])[:4]]
+            if by1 <= fy0 + 2.0 or by0 >= fy1 + max(body_size * 4.5, 45.0):
+                continue
+            if bx1 <= fx0 + 6.0:
+                left_prose_x1.append(bx1)
+            elif bx0 >= fx1 - 6.0:
+                right_prose_x0.append(bx0)
+        if not left_prose_x1 and not right_prose_x0:
+            continue
+        prose_on_left = len(left_prose_x1) >= len(right_prose_x0)
+        prose_edge = max(left_prose_x1) if prose_on_left else min(right_prose_x0)
+
+        cands: List[Dict[str, Any]] = []
+        for bb in body_blocks:
+            bx0, by0, bx1, by1 = [float(v) for v in bb.get("bbox", [0.0, 0.0, 0.0, 0.0])[:4]]
+            if by0 < fy1 - 6.0:
+                continue
+            if prose_on_left and bx0 < prose_edge - 4.0:
+                continue
+            if (not prose_on_left) and bx1 > prose_edge + 4.0:
+                continue
+            if _x_intervals_overlap(fx0 - 20.0, fx1 + 20.0, bx0, bx1, tol=0.0):
+                cands.append(bb)
+        cands.sort(key=lambda b: float(b.get("bbox", [0.0, 0.0])[1]))
+        cur_bot = fy1
+        for bb in cands:
+            bx0, by0, bx1, by1 = [float(v) for v in bb.get("bbox", [0.0, 0.0, 0.0, 0.0])[:4]]
+            if by0 - cur_bot > max(body_size * 3.0, 32.0):
+                break
+            lines = bb.get("lines", [])
+            txt = "".join(s.get("text", "") for l in lines for s in l.get("spans", [])).strip()
+            if not txt:
+                continue
+            if _is_standard_regex_heading_text(txt) or _TOC_LINE_RE.search(txt):
+                break
+            sizes = [float(s.get("size") or 0.0) for l in lines for s in l.get("spans", []) if (s.get("text") or "").strip()]
+            avg_sz = (sum(sizes) / len(sizes)) if sizes else body_size
+            is_small = avg_sz <= body_size - 0.35
+            is_narrow = len(lines) <= 4 and (bx1 - bx0) <= max(fw + 36.0, page_w * 0.45)
+            if not (is_small or _FIG_CAPTION_PREFIX_RE.match(txt) or is_narrow):
+                break
+            cap_ids.add(id(bb))
+            cur_bot = max(cur_bot, by1)
+    return cap_ids
+
+
 def _stitch_body_lines_into_blocks(
     body_blocks: List[Dict[str, Any]],
     body_size: float,
+    figure_blocks: Optional[List[Dict[str, Any]]] = None,
+    page_w: float = 600.0,
 ) -> List[Dict[str, Any]]:
     """Expand body blocks into LineRecords, stitch physical line fragments, and repack into blocks."""
     if not body_blocks or stitch_physical_lines is None or LineRecord is None or SpanRecord is None:
+        return list(body_blocks)
+
+    protected_cap_ids = _collect_protected_wrap_caption_block_ids(
+        body_blocks, figure_blocks, body_size, page_w
+    )
+    preserved_blocks: List[Dict[str, Any]] = []
+    stitchable_blocks: List[Dict[str, Any]] = []
+    for bb in body_blocks:
+        if bb.get("_is_table_note") or id(bb) in protected_cap_ids:
+            preserved_blocks.append(bb)
+        else:
+            stitchable_blocks.append(bb)
+    if not stitchable_blocks:
         return list(body_blocks)
 
     line_records: List[Any] = []
@@ -1906,7 +2158,7 @@ def _stitch_body_lines_into_blocks(
     orig_span_by_sig: Dict[Tuple[str, Tuple[float, ...], str], Dict[str, Any]] = {}
     orig_line_meta: Dict[str, Dict[str, Any]] = {}
 
-    for b_idx, block in enumerate(body_blocks):
+    for b_idx, block in enumerate(stitchable_blocks):
         block_id = f"b{b_idx}"
         blk_bbox = block.get("bbox", [0.0, 0.0, 0.0, 0.0])
         for l_idx, line in enumerate(block.get("lines", [])):
@@ -2006,6 +2258,8 @@ def _stitch_body_lines_into_blocks(
             cur_py_lines = [py_line]
 
     _flush_repacked()
+    if preserved_blocks:
+        return _sort_blocks_by_row_and_x(repacked_blocks + preserved_blocks, y_tol=5.0)
     return repacked_blocks
 
 
@@ -2238,6 +2492,188 @@ def _organize_figure_groups_and_captions(
             })
 
     return out_items
+
+
+def _isolate_wraparound_figures_and_captions(
+    flow_items: List[Dict[str, Any]],
+    page_w: float,
+    body_font: str,
+    body_size: float,
+    font_role_map: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Detect side wrap-around figures (non-full-width figures overlapping vertically with a
+    horizontally-disjoint prose column) and keep each figure bound with its underlying caption(s)
+    so narrow captions (e.g. `图1-1`, `C 型。`) never interleave mid-sentence into wrapped prose.
+    """
+    if len(flow_items) < 2:
+        return flow_items
+
+    items = list(flow_items)
+    processed_fig_ids: Set[int] = set()
+    for _pass in range(len(items) + 1):
+        reordered = False
+        used_cap_indices: Set[int] = set()
+        for f_idx, f_item in enumerate(items):
+            if f_item.get("type") not in ("figure", "figure_group") or id(f_item) in processed_fig_ids:
+                continue
+            processed_fig_ids.add(id(f_item))
+            fb = f_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+            fx0, fy0, fx1, fy1 = float(fb[0]), float(fb[1]), float(fb[2]), float(fb[3])
+            fw = fx1 - fx0
+            if fw <= 0.0 or fw >= page_w * 0.72:
+                continue
+
+            # Identify horizontally-disjoint text blocks that overlap vertically with the figure band
+            left_prose: List[int] = []
+            right_prose: List[int] = []
+            for t_idx, t_item in enumerate(items):
+                if t_item.get("type") != "text" or t_idx in used_cap_indices:
+                    continue
+                tb = t_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                tx0, ty0, tx1, ty1 = float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+                if ty1 <= fy0 + 2.0 or ty0 >= fy1 + max(body_size * 4.5, 45.0):
+                    continue
+                if tx1 <= fx0 + 6.0:
+                    left_prose.append(t_idx)
+                elif tx0 >= fx1 - 6.0:
+                    right_prose.append(t_idx)
+
+            if not left_prose and not right_prose:
+                continue
+            prose_on_left = len(left_prose) >= len(right_prose)
+            side_indices = left_prose if prose_on_left else right_prose
+            prose_boundary_x = (
+                max(float(items[i]["bbox"][2]) for i in side_indices)
+                if prose_on_left
+                else min(float(items[i]["bbox"][0]) for i in side_indices)
+            )
+
+            # Collect caption text blocks directly under `f_item` inside the figure's column
+            cap_indices: List[int] = []
+            cur_bot = fy1
+            cand_caps: List[Tuple[int, Dict[str, Any]]] = []
+            for t_idx, t_item in enumerate(items):
+                if t_item.get("type") != "text" or t_idx in used_cap_indices or t_idx in side_indices:
+                    continue
+                tb = t_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                tx0, ty0, tx1, ty1 = float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+                if ty0 < fy1 - 6.0:
+                    continue
+                if prose_on_left and tx0 < prose_boundary_x - 4.0:
+                    continue
+                if not prose_on_left and tx1 > prose_boundary_x + 4.0:
+                    continue
+                if not _x_intervals_overlap(fx0 - 20.0, fx1 + 20.0, tx0, tx1, tol=0.0):
+                    continue
+                cand_caps.append((t_idx, t_item))
+
+            cand_caps.sort(key=lambda pair: float(pair[1]["bbox"][1]))
+            for t_idx, t_item in cand_caps:
+                tb = t_item["bbox"]
+                tx0, ty0, tx1, ty1 = float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+                if ty0 - cur_bot > max(body_size * 3.0, 32.0):
+                    break
+                blk = t_item["data"]
+                blk_lines = blk.get("lines", [])
+                blk_text = "".join(s.get("text", "") for ln in blk_lines for s in ln.get("spans", [])).strip()
+                if not blk_text:
+                    continue
+                if _is_standard_regex_heading_text(blk_text) or _TOC_LINE_RE.search(blk_text) or _REF_BRACKET_LABEL_RE.match(blk_text):
+                    break
+                mapped_role, mapped_style, _ = _lookup_block_font_mapping(blk_lines, font_role_map, is_toc_line=False)
+                is_mapped_cap = bool(
+                    (mapped_role and str(mapped_role).lower() in ("圖說", "图说", "caption"))
+                    or (mapped_style and _STYLE_CAPTION_RE.search(str(mapped_style)))
+                )
+                _, blk_sz = _compute_dominant_font_and_size([blk], body_font, body_size)
+                is_small_cap = blk_sz <= body_size - 0.35
+                is_narrow_cap = len(blk_lines) <= 4 and (tx1 - tx0) <= max(fw + 36.0, page_w * 0.45)
+                if not (is_mapped_cap or is_small_cap or _FIG_CAPTION_PREFIX_RE.match(blk_text) or is_narrow_cap):
+                    break
+                nb = dict(blk)
+                nb["_caption_cluster_flush"] = True
+                nb["_is_bound_figure_caption"] = True
+                t_item["data"] = nb
+                cap_indices.append(t_idx)
+                used_cap_indices.add(t_idx)
+                cur_bot = max(cur_bot, ty1)
+
+            zone_y1 = cur_bot
+            # Expand overlapping side-prose to any same-column text overlapping [fy0, zone_y1]
+            wrap_prose_indices: Set[int] = set()
+            for t_idx, t_item in enumerate(items):
+                if t_item.get("type") != "text" or t_idx in cap_indices:
+                    continue
+                tb = t_item.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                tx0, ty0, tx1, ty1 = float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])
+                if ty1 <= fy0 - 2.0 or ty0 >= zone_y1 + 2.0:
+                    continue
+                if (prose_on_left and tx1 <= fx0 + 6.0) or ((not prose_on_left) and tx0 >= fx1 - 6.0):
+                    wrap_prose_indices.add(t_idx)
+
+            if not wrap_prose_indices:
+                continue
+
+            fig_unit_set = {f_idx} | set(cap_indices)
+            span_min = min(wrap_prose_indices | fig_unit_set)
+            span_max = max(wrap_prose_indices | fig_unit_set)
+
+            # Check if interleaving actually occurs inside [span_min .. span_max]
+            between_prose = [i for i in range(span_min, span_max + 1) if i in wrap_prose_indices]
+            fig_unit_ordered = [f_idx] + sorted(cap_indices, key=lambda i: float(items[i]["bbox"][1]))
+            # Pull in full-width unindented continuation paragraph right below zone if wrap_prose ended mid-sentence
+            extra_cont_indices: List[int] = []
+            if between_prose:
+                prev_p_item = items[between_prose[-1]]
+                while span_max + 1 < len(items):
+                    if prev_p_item.get("type") != "text":
+                        break
+                    last_txt = "".join(
+                        s.get("text", "") for ln in prev_p_item["data"].get("lines", []) for s in ln.get("spans", [])
+                    ).strip()
+                    last_no_mark = _TRAILING_MARK_RE.sub("", last_txt)
+                    if not last_no_mark or _TERMINAL_PUNCT_RE.search(last_no_mark):
+                        break
+                    nxt_item = items[span_max + 1]
+                    if nxt_item.get("type") != "text":
+                        break
+                    nxt_blk = nxt_item["data"]
+                    nxt_lines = nxt_blk.get("lines", [])
+                    nxt_first = "".join(s.get("text", "") for s in nxt_lines[0].get("spans", [])) if nxt_lines else ""
+                    nxt_bx0 = float(nxt_lines[0].get("bbox", nxt_item["bbox"])[0]) if nxt_lines else float(nxt_item["bbox"][0])
+                    last_bx0 = float(prev_p_item["bbox"][0])
+                    if (
+                        nxt_first.strip()
+                        and not re.match(r'^[\u3000\u2003]|^ {2,4}', nxt_first)
+                        and (nxt_bx0 - last_bx0) < max(10.0, body_size * 1.4)
+                        and not _is_standard_regex_heading_text(nxt_first.strip())
+                        and not nxt_blk.get("_is_table_note")
+                        and not nxt_blk.get("_is_bound_figure_caption")
+                    ):
+                        extra_cont_indices.append(span_max + 1)
+                        prev_p_item = nxt_item
+                        span_max += 1
+                    else:
+                        break
+
+            # Check if desired order differs from current order in [span_min .. span_max]
+            mid_other = [
+                i for i in range(span_min, span_max + 1)
+                if i not in fig_unit_set and i not in wrap_prose_indices and i not in extra_cont_indices
+            ]
+            # Preserve relative order of non-involved items after prose + fig_unit
+            prose_ordered = sorted(wrap_prose_indices, key=lambda i: float(items[i]["bbox"][1])) + extra_cont_indices
+            desired_slice = prose_ordered + fig_unit_ordered + mid_other
+            current_slice = list(range(span_min, span_max + 1))
+            if desired_slice != current_slice:
+                items = items[:span_min] + [items[i] for i in desired_slice] + items[span_max + 1:]
+                reordered = True
+                break
+
+        if not reordered:
+            break
+    return items
 
 
 def _build_interleaved_flow_items(
@@ -3047,7 +3483,7 @@ def _handle_non_text_flow_item(
         return True
     if itype == "reconstructed_table":
         rtbl = item["data"]
-        tbl_md = _replace_fn_markers_in_text(rtbl.markdown, page_footnotes, page_num) if (enable_footnotes and page_footnotes) else rtbl.markdown
+        tbl_md = rtbl.markdown
         if tbl_md:
             page_paragraphs.append(tbl_md)
         layout_records.append({
@@ -3221,6 +3657,147 @@ def _classify_line_spans_inline_kinds(
     return kinds
 
 
+def _mask_non_superscript_inline_circled(
+    line: Dict[str, Any],
+    body_size: float,
+) -> Tuple[str, Dict[str, str]]:
+    """Mask same-size non-superscript circled symbols inside alphanumeric codes (e.g. `T221⑦∶21`)."""
+    spans = [sp for sp in line.get("spans", []) if sp.get("text", "")]
+    raw_line = "".join(sp.get("text", "") for sp in spans)
+    if not raw_line or not re.search(r'[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]', raw_line):
+        return raw_line, {}
+
+    non_ws = [sp for sp in spans if sp.get("text", "").strip()]
+    sizes = [float(sp.get("size") or 0.0) for sp in non_ws if float(sp.get("size") or 0.0) > 0]
+    ref_size = max(sizes) if sizes else float(body_size or 10.5)
+    norm_spans = [
+        sp for sp in non_ws
+        if float(sp.get("size") or ref_size) >= ref_size * 0.86 and not (int(sp.get("flags") or 0) & 1)
+    ]
+    ref_y0s = sorted(float(sp["bbox"][1]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    ref_y1s = sorted(float(sp["bbox"][3]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    ref_mid_y = ((ref_y0s[len(ref_y0s) // 2] + ref_y1s[len(ref_y1s) // 2]) * 0.5) if (ref_y0s and ref_y1s) else None
+    ref_h = max(4.0, (ref_y1s[len(ref_y1s) // 2] - ref_y0s[len(ref_y0s) // 2])) if (ref_y0s and ref_y1s) else ref_size
+
+    placeholders: Dict[str, str] = {}
+    out_chars: List[str] = []
+    pos = 0
+    for sp in spans:
+        sp_txt = sp.get("text", "")
+        sp_size = float(sp.get("size") or ref_size)
+        sp_flags = int(sp.get("flags") or 0)
+        bbox = sp.get("bbox")
+        is_raised = False
+        if bbox and len(bbox) >= 4 and ref_mid_y is not None:
+            s_mid = (float(bbox[1]) + float(bbox[3])) * 0.5
+            is_raised = s_mid <= ref_mid_y - max(1.0, ref_h * 0.12)
+        is_same_size_inline = (sp_size >= ref_size * 0.88) and not (sp_flags & 1) and not is_raised
+
+        for ch_i, ch in enumerate(sp_txt):
+            abs_i = pos + ch_i
+            if is_same_size_inline and re.match(r'^[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]$', ch):
+                prev_c = raw_line[abs_i - 1] if abs_i > 0 else ""
+                next_c = raw_line[abs_i + 1] if abs_i + 1 < len(raw_line) else ""
+                if (prev_c and re.match(r'[A-Za-z0-9]', prev_c)) or (next_c and re.match(r'[∶:/\\\-]', next_c)):
+                    ph = chr(0xF300 + len(placeholders))
+                    while ph in raw_line or ph in placeholders:
+                        ph = chr(ord(ph) + 1)
+                    placeholders[ph] = ch
+                    out_chars.append(ph)
+                    continue
+            out_chars.append(ch)
+        pos += len(sp_txt)
+    return "".join(out_chars), placeholders
+
+
+def _replace_numeric_superscript_spans_in_line(
+    line: Dict[str, Any],
+    body_size: float,
+    page_footnotes: List[Dict[str, Any]],
+    page_num: int,
+) -> Tuple[str, bool]:
+    """Replace genuine raised ASCII numeric superscript spans matching `page_footnotes` in-place."""
+    spans = [sp for sp in line.get("spans", []) if sp.get("text", "")]
+    if not spans or not page_footnotes:
+        return "".join(sp.get("text", "") for sp in spans), False
+    non_ws = [sp for sp in spans if sp.get("text", "").strip()]
+    sizes = [float(sp.get("size") or 0.0) for sp in non_ws if float(sp.get("size") or 0.0) > 0]
+    ref_size = max(sizes) if sizes else float(body_size or 10.5)
+    norm_spans = [
+        sp for sp in non_ws
+        if float(sp.get("size") or ref_size) >= ref_size * 0.86 and not (int(sp.get("flags") or 0) & 1)
+    ]
+    ref_y0s = sorted(float(sp["bbox"][1]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    ref_y1s = sorted(float(sp["bbox"][3]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+    ref_mid_y = ((ref_y0s[len(ref_y0s) // 2] + ref_y1s[len(ref_y1s) // 2]) * 0.5) if (ref_y0s and ref_y1s) else None
+    ref_h = max(4.0, (ref_y1s[len(ref_y1s) // 2] - ref_y0s[len(ref_y0s) // 2])) if (ref_y0s and ref_y1s) else ref_size
+
+    out_parts: List[str] = []
+    changed = False
+    for idx, sp in enumerate(spans):
+        sp_txt = sp.get("text", "")
+        stripped = sp_txt.strip()
+        if re.fullmatch(r'\d{1,3}', stripped):
+            sp_size = float(sp.get("size") or ref_size)
+            sp_flags = int(sp.get("flags") or 0)
+            bbox = sp.get("bbox")
+            is_raised = False
+            if bbox and len(bbox) >= 4 and ref_mid_y is not None:
+                s_mid = (float(bbox[1]) + float(bbox[3])) * 0.5
+                is_raised = s_mid <= ref_mid_y - max(1.0, ref_h * 0.12)
+            is_sup = bool((sp_flags & 1 and sp_size <= ref_size * 0.92) or (sp_size <= ref_size * 0.84 and is_raised))
+            if is_sup:
+                prev_txt = "".join(s.get("text", "") for s in spans[:idx]).rstrip()
+                if not re.search(r'(?:\d|cm|mm|km|mg|kg|ml|g|l|m)\s*$', prev_txt, re.I):
+                    cand_num = int(stripped)
+                    matched_fn = next(
+                        (
+                            fn for fn in page_footnotes
+                            if not fn.get("matched")
+                            and fn.get("id") == cand_num
+                            and get_footnote_marker_family(str(fn.get("marker", ""))) in {"superscript", "empty"}
+                        ),
+                        None,
+                    )
+                    if matched_fn is not None:
+                        matched_fn["matched"] = True
+                        fn_tag = f"[^p{page_num}_{cand_num}]"
+                        out_parts.append(sp_txt.replace(stripped, fn_tag, 1))
+                        changed = True
+                        continue
+        out_parts.append(sp_txt)
+    return "".join(out_parts), changed
+
+
+def _replace_fn_markers_in_line(
+    line: Dict[str, Any],
+    body_size: float,
+    page_footnotes: List[Dict[str, Any]],
+    page_num: int,
+    preceding_context: str = "",
+    locked_family: Optional[str] = None,
+    skip_footnotes: bool = False,
+) -> str:
+    raw_line = "".join(sp.get("text", "") for sp in line.get("spans", []) if sp.get("text", ""))
+    if skip_footnotes or not page_footnotes or not raw_line.strip():
+        return raw_line
+    masked_line, ph_map = _mask_non_superscript_inline_circled(line, body_size)
+    if locked_family == "superscript" and not ph_map:
+        sup_line, sup_changed = _replace_numeric_superscript_spans_in_line(line, body_size, page_footnotes, page_num)
+        if sup_changed:
+            masked_line = sup_line
+    out_line = _replace_fn_markers_in_text(
+        masked_line,
+        page_footnotes,
+        page_num,
+        preceding_context=preceding_context,
+        locked_family=locked_family,
+    )
+    for ph, orig in ph_map.items():
+        out_line = out_line.replace(ph, orig)
+    return out_line
+
+
 def _format_line_with_inline_markup(
     line: Dict[str, Any],
     body_size: float,
@@ -3229,6 +3806,8 @@ def _format_line_with_inline_markup(
     preceding_ctx: str,
     inline_style_mapping: Optional[Dict[str, Any]],
     is_block_kaiti: bool,
+    locked_family: Optional[str] = None,
+    skip_footnotes: bool = False,
 ) -> str:
     spans = [sp for sp in line.get("spans", []) if sp.get("text", "")]
     if not spans:
@@ -3238,7 +3817,15 @@ def _format_line_with_inline_markup(
         return ""
 
     # Run footnote marker substitution FIRST so footnote digits/markers become [^pN_M] plain tokens
-    fn_line = _replace_fn_markers_in_text(raw_line, page_footnotes, page_num, preceding_context=preceding_ctx)
+    fn_line = _replace_fn_markers_in_line(
+        line,
+        body_size,
+        page_footnotes,
+        page_num,
+        preceding_context=preceding_ctx,
+        locked_family=locked_family,
+        skip_footnotes=skip_footnotes,
+    )
     span_kinds = _classify_line_spans_inline_kinds(spans, body_size, inline_style_mapping, is_block_kaiti)
 
     segments: List[Tuple[int, int, str]] = []
@@ -3335,26 +3922,45 @@ def _append_block_lines_to_state(
     body_size: float = 10.5,
     preserve_inline_formatting: bool = False,
     inline_style_mapping: Optional[Dict[str, Any]] = None,
+    locked_family: Optional[str] = None,
 ) -> None:
     if not state["lines"]:
         state["is_kaiti"] = is_block_kaiti
         state["custom_style"] = block_custom_style
 
+    skip_fn = bool(bb.get("_is_table_note"))
     block_has_valid_line = False
     for line in lines:
         preceding_ctx = state["lines"][-1] if state["lines"] else state["last_flushed_para_text"]
         if preserve_inline_formatting:
             formatted_line = _format_line_with_inline_markup(
-                line, body_size, page_footnotes, page_num, preceding_ctx, inline_style_mapping, is_block_kaiti
+                line,
+                body_size,
+                page_footnotes,
+                page_num,
+                preceding_ctx,
+                inline_style_mapping,
+                is_block_kaiti,
+                locked_family=locked_family,
+                skip_footnotes=skip_fn,
             )
             if not formatted_line:
                 continue
             state["lines"].append(formatted_line)
         else:
-            line_str = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
-            if not line_str:
+            raw_joined = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
+            if not raw_joined:
                 continue
-            state["lines"].append(_replace_fn_markers_in_text(line_str, page_footnotes, page_num, preceding_context=preceding_ctx))
+            replaced_line = _replace_fn_markers_in_line(
+                line,
+                body_size,
+                page_footnotes,
+                page_num,
+                preceding_context=preceding_ctx,
+                locked_family=locked_family,
+                skip_footnotes=skip_fn,
+            ).strip()
+            state["lines"].append(replaced_line)
         block_has_valid_line = True
     if block_has_valid_line:
         state["contributing_blocks"].append(bb)
@@ -3385,6 +3991,7 @@ def _process_text_flow_item(
     preserve_inline_formatting: bool = False,
     inline_style_mapping: Optional[Dict[str, Any]] = None,
     template_style_names: Optional[Set[str]] = None,
+    locked_family: Optional[str] = None,
 ) -> None:
     bb = item["data"]
     lines = bb.get("lines", [])
@@ -3472,6 +4079,7 @@ def _process_text_flow_item(
         body_size=body_size,
         preserve_inline_formatting=preserve_inline_formatting,
         inline_style_mapping=inline_style_mapping,
+        locked_family=locked_family,
     )
     state["prev_caption_cluster_flush"] = is_cap_cluster
     _update_state_coords(state, bbox, cur_last_line_x1, reset_heading=False, last_line_y1=block_core_y1)
@@ -3483,41 +4091,60 @@ def _finalize_page_footnotes(
     page_paragraphs: List[str],
     layout_records: List[Dict[str, Any]],
     audit_data: Dict[str, Any],
+    orphan_footnotes: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
+    """Emit matched footnotes with unique Pandoc IDs and retain unmatched bottom footnotes in page-bottom prose."""
+    orphan_entries: List[Dict[str, Any]] = list(orphan_footnotes or [])
+    matched_defs: List[Tuple[int, str, str]] = []
+    seen_tags: Set[str] = set()
+
     for fn in page_footnotes:
         fn_id = fn["id"]
         fn_tag = f"[^p{page_num}_{fn_id}]"
-        if not fn.get("matched", False):
-            if page_paragraphs:
-                new_p, replaced = try_replace_alpha_fallback(page_paragraphs[-1], fn_id, fn_tag)
-                page_paragraphs[-1] = (
-                    new_p if replaced else append_footnote_tag_inside_markdown_block(page_paragraphs[-1], fn_tag)
-                )
-            else:
-                page_paragraphs.append(fn_tag)
-            audit_data["footnotes_fallback"] += 1
-            audit_data["footnotes_detail"].append({
-                "page": page_num,
-                "id": fn_id,
-                "status": "FALLBACK (正文上標模糊，降級錨定段末)",
-                "content": fn["content"][:60],
-            })
-        else:
-            audit_data["footnotes_matched"] += 1
-            audit_data["footnotes_detail"].append({
-                "page": page_num,
-                "id": fn_id,
-                "status": "MATCHED (雙向匹配精準錨定)",
-                "content": fn["content"][:60],
-            })
+        if not fn.get("matched", False) or fn_tag in seen_tags:
+            orphan_entries.append(fn)
+            continue
+        seen_tags.add(fn_tag)
+        audit_data["footnotes_matched"] += 1
+        audit_data["footnotes_detail"].append({
+            "page": page_num,
+            "id": fn_id,
+            "status": "MATCHED (雙向匹配精準錨定)",
+            "content": str(fn.get("content", ""))[:60],
+        })
+        matched_defs.append((fn_id, fn_tag, str(fn.get("content", ""))))
 
-        page_paragraphs.append(f"{fn_tag}: {fn['content']}")
+    for orph in orphan_entries:
+        m_str = str(orph.get("marker", "")).strip()
+        c_str = str(orph.get("content", "")).strip()
+        raw_para = f"{m_str} {c_str}".strip() if (m_str and c_str) else (m_str or c_str)
+        if not raw_para:
+            continue
+        page_paragraphs.append(raw_para)
+        layout_records.append({
+            "type": "paragraph",
+            "page_num": page_num,
+            "bbox": [0.0, 0.0, 0.0, 0.0],
+            "raw_text": raw_para,
+            "font_name": "footnote_orphan",
+            "font_size": 9.0,
+        })
+        audit_data["footnotes_orphan_kept"] = int(audit_data.get("footnotes_orphan_kept", 0)) + 1
+        audit_data["footnotes_detail"].append({
+            "page": page_num,
+            "id": orph.get("id", 0),
+            "status": "ORPHAN_BOTTOM_KEPT_IN_BODY (頁底無正文對應上標，原位保留於頁末內文)",
+            "content": raw_para[:60],
+        })
+
+    for fn_id, fn_tag, content_txt in matched_defs:
+        page_paragraphs.append(f"{fn_tag}: {content_txt}")
         layout_records.append({
             "type": "footnote",
             "page_num": page_num,
             "fn_id": fn_id,
             "tag": fn_tag,
-            "content": fn["content"],
+            "content": content_txt,
         })
 
 
@@ -3989,27 +4616,77 @@ def _merge_cross_page_layout_tables(page_snapshots: List[Dict[str, Any]]) -> Non
             curr_records.pop(r_i)
 
 
+def _body_blocks_have_numeric_superscript_callout(
+    body_blocks: Sequence[Dict[str, Any]],
+    fn_id: int,
+    body_size: float,
+) -> bool:
+    """Probe PyMuPDF span geometry in `body_blocks` for a raised numeric superscript matching `fn_id`."""
+    target = str(int(fn_id))
+    for bb in body_blocks:
+        if bb.get("_is_table_note"):
+            continue
+        for ln in bb.get("lines", []):
+            spans = [sp for sp in ln.get("spans", []) if sp.get("text", "")]
+            if not spans:
+                continue
+            non_ws = [sp for sp in spans if sp.get("text", "").strip()]
+            sizes = [float(sp.get("size") or 0.0) for sp in non_ws if float(sp.get("size") or 0.0) > 0]
+            ref_size = max(sizes) if sizes else float(body_size or 10.5)
+            norm_spans = [
+                sp for sp in non_ws
+                if float(sp.get("size") or ref_size) >= ref_size * 0.86 and not (int(sp.get("flags") or 0) & 1)
+            ]
+            ref_y0s = sorted(float(sp["bbox"][1]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+            ref_y1s = sorted(float(sp["bbox"][3]) for sp in norm_spans if sp.get("bbox") and len(sp["bbox"]) >= 4)
+            ref_mid_y = ((ref_y0s[len(ref_y0s) // 2] + ref_y1s[len(ref_y1s) // 2]) * 0.5) if (ref_y0s and ref_y1s) else None
+            ref_h = max(4.0, (ref_y1s[len(ref_y1s) // 2] - ref_y0s[len(ref_y0s) // 2])) if (ref_y0s and ref_y1s) else ref_size
+            for idx, sp in enumerate(spans):
+                if sp.get("text", "").strip() != target:
+                    continue
+                sp_size = float(sp.get("size") or ref_size)
+                sp_flags = int(sp.get("flags") or 0)
+                bbox = sp.get("bbox")
+                is_raised = False
+                if bbox and len(bbox) >= 4 and ref_mid_y is not None:
+                    s_mid = (float(bbox[1]) + float(bbox[3])) * 0.5
+                    is_raised = s_mid <= ref_mid_y - max(1.0, ref_h * 0.12)
+                if (sp_flags & 1 and sp_size <= ref_size * 0.92) or (sp_size <= ref_size * 0.84 and is_raised):
+                    prev_txt = "".join(s.get("text", "") for s in spans[:idx]).rstrip()
+                    if not re.search(r'(?:\d|cm|mm|km|mg|kg|ml|g|l|m)\s*$', prev_txt, re.I):
+                        return True
+    return False
+
+
 def _resolve_page_footnotes_and_restore(
     body_blocks: List[Dict[str, Any]],
     footnote_blocks: List[Dict[str, Any]],
     enable_footnotes: bool,
     fn_rule_y: Optional[float],
     open_footnote_ctx: Optional[List[Optional[Dict[str, Any]]]],
+    *,
+    locked_family: Optional[str] = None,
+    body_size: float = 10.5,
+    orphan_footnotes_out: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], bool]:
     """
     Resolve parsed footnote candidates against body callouts:
     - Merge unmarked continuation below separator rule into previous page's open footnote.
-    - Verify each marked footnote against body callouts (allow explicit marker below separator rule as safe fallback).
-    - Restore unverified or unmarked candidate blocks back to body_blocks in reading order.
+    - Strictly pair each bottom footnote with a non-table body callout matching `locked_family`.
+    - Retain orphan bottom footnotes (below separator rule with no body callout) at bottom of page body.
+    - Restore unverified/non-selected candidate blocks back to `body_blocks` in reading order.
     """
     if not enable_footnotes or not footnote_blocks:
         return body_blocks, [], False
 
+    non_table_note_body = [bb for bb in body_blocks if not bb.get("_is_table_note")]
     body_texts = [
-        "".join(s.get("text", "") for l in bb.get("lines", []) for s in l.get("spans", [])).strip()
-        for bb in body_blocks
+        "\n".join(_mask_non_superscript_inline_circled(ln, body_size)[0].strip() for ln in bb.get("lines", [])).strip()
+        for bb in non_table_note_body
     ]
-    raw_footnotes = _parse_page_footnotes_from_blocks(footnote_blocks, body_texts=body_texts)
+    raw_footnotes = _parse_page_footnotes_from_blocks(
+        footnote_blocks, body_texts=body_texts, locked_family=locked_family
+    )
     continued_prev = False
     consumed_continuation_ids: Set[int] = set()
 
@@ -4041,6 +4718,7 @@ def _resolve_page_footnotes_and_restore(
 
     verified_footnotes: List[Dict[str, Any]] = []
     unverified_entries: List[Dict[str, Any]] = []
+    seen_verified_ids: Set[int] = set()
 
     for fn in raw_footnotes:
         m_str = str(fn.get("marker", "")).strip()
@@ -4048,15 +4726,32 @@ def _resolve_page_footnotes_and_restore(
         if not m_str:
             unverified_entries.append(fn)
             continue
-        if has_body_callout_for_footnote(body_texts, m_str, int(fn_id) if fn_id is not None else 1):
+        m_fam = get_footnote_marker_family(m_str)
+        if locked_family is not None and m_fam != locked_family:
+            unverified_entries.append(fn)
+            continue
+
+        int_id = int(fn_id) if fn_id is not None else 1
+        has_callout = has_body_callout_for_footnote(
+            body_texts, m_str, int_id, locked_family=locked_family
+        )
+        if not has_callout and (locked_family == "superscript" or m_fam == "superscript"):
+            has_callout = _body_blocks_have_numeric_superscript_callout(
+                non_table_note_body, int_id, body_size
+            )
+
+        if has_callout and int_id not in seen_verified_ids:
+            seen_verified_ids.add(int_id)
             verified_footnotes.append(fn)
-        elif fn_rule_y is not None:
-            verified_footnotes.append(fn)
+        elif fn_rule_y is not None and orphan_footnotes_out is not None and m_fam in STRONG_MARKER_FAMILIES:
+            orphan_footnotes_out.append(fn)
         else:
             unverified_entries.append(fn)
 
     if unverified_entries:
         consumed_ids = {id(b) for fn in verified_footnotes for b in fn.get("source_blocks", [])}
+        if orphan_footnotes_out:
+            consumed_ids.update(id(b) for fn in orphan_footnotes_out for b in fn.get("source_blocks", []))
         consumed_ids.update(consumed_continuation_ids)
         restored_seen: Set[int] = set()
         restored_blocks: List[Dict[str, Any]] = []
@@ -4098,6 +4793,7 @@ def _process_single_pdf_page_layout(
     template_style_names: Optional[Set[str]] = None,
     raw_body_size: Optional[float] = None,
     open_footnote_ctx: Optional[List[Optional[Dict[str, Any]]]] = None,
+    locked_family: Optional[str] = None,
 ) -> None:
     page_h = page.rect.height
     page_w = page.rect.width
@@ -4132,16 +4828,37 @@ def _process_single_pdf_page_layout(
         fn_rule_y=fn_rule_y,
         col_bounds=col_bounds,
         crop_info=crop_info,
+        locked_family=locked_family,
     )
+    orphan_footnotes: List[Dict[str, Any]] = []
     body_blocks, page_footnotes, continued_prev = _resolve_page_footnotes_and_restore(
-        body_blocks, footnote_blocks, enable_footnotes, fn_rule_y, open_footnote_ctx
+        body_blocks,
+        footnote_blocks,
+        enable_footnotes,
+        fn_rule_y,
+        open_footnote_ctx,
+        locked_family=locked_family,
+        body_size=eff_raw_body_size,
+        orphan_footnotes_out=orphan_footnotes,
     )
+    eff_page_locked_family = locked_family
+    if eff_page_locked_family is None and page_footnotes:
+        f_fam = get_footnote_marker_family(str(page_footnotes[0].get("marker", "")))
+        if f_fam in STRONG_MARKER_FAMILIES:
+            eff_page_locked_family = f_fam
     if enable_footnotes and page_footnotes:
-        body_blocks = _attach_detached_superscript_footnotes(body_blocks, body_size, page_footnotes)
-    body_blocks = _stitch_body_lines_into_blocks(body_blocks, body_size)
+        body_blocks = _attach_detached_superscript_footnotes(
+            body_blocks, body_size, page_footnotes, locked_family=eff_page_locked_family
+        )
+    body_blocks = _stitch_body_lines_into_blocks(
+        body_blocks, body_size, figure_blocks=figure_blocks, page_w=page_w
+    )
     base_x0, max_x1 = _compute_page_x_margins(body_blocks, page_w)
     flow_items = _build_interleaved_flow_items(body_blocks, figure_blocks, page_tables, reconstructed_tables)
     flow_items = _organize_figure_groups_and_captions(flow_items, body_font, body_size)
+    flow_items = _isolate_wraparound_figures_and_captions(
+        flow_items, page_w, body_font, body_size, font_role_map=font_role_map
+    )
     ai_heading_by_block = _review_page_ai_heading_candidates(
         body_blocks, page_num, page_w, body_size, body_font, font_role_map,
         style_mapping, ai_font_decision_cache, retained_font_suggestions, audit_data,
@@ -4185,6 +4902,7 @@ def _process_single_pdf_page_layout(
             preserve_inline_formatting=preserve_inline_formatting,
             inline_style_mapping=inline_style_mapping,
             template_style_names=template_style_names,
+            locked_family=eff_page_locked_family,
         )
 
     _flush_accumulated_paragraph(
@@ -4193,7 +4911,14 @@ def _process_single_pdf_page_layout(
         template_style_names=template_style_names,
         has_part_level=has_part_level,
     )
-    _finalize_page_footnotes(page_footnotes, page_num, page_paragraphs, page_records, audit_data)
+    _finalize_page_footnotes(
+        page_footnotes,
+        page_num,
+        page_paragraphs,
+        page_records,
+        audit_data,
+        orphan_footnotes=orphan_footnotes,
+    )
     if page_snapshots is not None:
         wide_boxes = [
             b.get("bbox", [0, 0, 0, 0])
@@ -4338,6 +5063,7 @@ def _parse_pdf_layout_flow(
     inline_style_mapping: Optional[Dict[str, Any]] = None,
     template_style_names: Optional[Set[str]] = None,
     strip_front_matter: bool = False,
+    footnote_mode: Optional[str] = None,
 ) -> Tuple[List[str], List[Dict[str, Any]], Dict[str, Any], List[Dict[str, Any]]]:
     """
     純記憶體版面與流式閱讀解析核心 (Pure Parsing Core)。
@@ -4371,6 +5097,12 @@ def _parse_pdf_layout_flow(
     start_page_idx = max(0, page_range[0] - 1) if page_range else 0
     end_page_idx = min(total_pages, page_range[1]) if page_range else total_pages
 
+    eff_footnote_mode = normalize_footnote_mode(footnote_mode, no_footnote=not enable_footnotes)
+    eff_enable_footnotes = eff_footnote_mode != "none"
+    locked_family: Optional[str] = eff_footnote_mode if eff_footnote_mode in LOCKED_FOOTNOTE_MODES else None
+    audit_data["footnote_mode"] = eff_footnote_mode
+    audit_data["footnote_locked_family"] = locked_family
+
     for page_idx in range(start_page_idx, end_page_idx):
         if page_idx in front_matter_skip_indices:
             continue
@@ -4379,7 +5111,7 @@ def _parse_pdf_layout_flow(
             progress_callback(int((page_num / total_pages) * 85), f"[INFO] 正在解析第 {page_num}/{total_pages} 頁 (版面/樣式/腳注抽取)...")
         _process_single_pdf_page_layout(
             doc[page_idx], page_num, body_size, body_font, toc_index, toc_page_offset,
-            style_map, font_role_map, enable_footnotes, strip_headers_heuristic,
+            style_map, font_role_map, eff_enable_footnotes, strip_headers_heuristic,
             ai_kaiti_classifier, ai_font_decision_cache, retained_font_suggestions,
             final_md_pages, all_image_blocks, layout_records, audit_data,
             para_metas_by_id=para_metas_by_id, page_snapshots=page_snapshots,
@@ -4389,6 +5121,7 @@ def _parse_pdf_layout_flow(
             template_style_names=template_style_names,
             raw_body_size=raw_body_size,
             open_footnote_ctx=open_footnote_ctx,
+            locked_family=locked_family,
         )
 
     _merge_cross_page_layout_tables(page_snapshots)
@@ -4423,6 +5156,7 @@ def process_book_vector_pdf(
     inline_style_mapping: Optional[Dict[str, Any]] = None,
     template_style_names: Optional[Set[str]] = None,
     strip_front_matter: bool = False,
+    footnote_mode: Optional[str] = None,
 ):
     """
     Extract vector PDF with:
@@ -4432,10 +5166,11 @@ def process_book_vector_pdf(
     4. Paragraph reflow (eliminating PDF line-wrap broken sentences)
     5. Returns audit report data dict
     """
-    if not enable_footnotes:
-        no_footnote = True
-    elif no_footnote:
-        enable_footnotes = False
+    eff_mode = normalize_footnote_mode(
+        footnote_mode, no_footnote=bool(no_footnote or (not enable_footnotes))
+    )
+    enable_footnotes = eff_mode != "none"
+    no_footnote = eff_mode == "none"
 
     if style_mapping is None:
         style_mapping = {}
@@ -4495,6 +5230,7 @@ def process_book_vector_pdf(
             inline_style_mapping=effective_inline_mapping,
             template_style_names=norm_template_styles,
             strip_front_matter=strip_front_matter,
+            footnote_mode=eff_mode,
         )
     finally:
         doc.close()
@@ -4779,6 +5515,7 @@ def extract_book_vector_ast(
     inline_style_mapping: Optional[Dict[str, Any]] = None,
     template_style_names: Optional[Set[str]] = None,
     strip_front_matter: bool = False,
+    footnote_mode: Optional[str] = None,
 ) -> BookAST:
     """
     Extracts vector PDF into a structured BookAST in pure memory.
@@ -4793,10 +5530,11 @@ def extract_book_vector_ast(
     if not os.path.isfile(pdf_path_str):
         raise FileNotFoundError(f"PDF file not found: {pdf_path_str}")
 
-    if not enable_footnotes:
-        no_footnote = True
-    elif no_footnote:
-        enable_footnotes = False
+    eff_mode = normalize_footnote_mode(
+        footnote_mode, no_footnote=bool(no_footnote or (not enable_footnotes))
+    )
+    enable_footnotes = eff_mode != "none"
+    no_footnote = eff_mode == "none"
 
     style_map: Dict[str, Any] = {}
     if isinstance(style_mapping, dict):
@@ -4845,6 +5583,7 @@ def extract_book_vector_ast(
             inline_style_mapping=effective_inline_mapping,
             template_style_names=norm_template_styles,
             strip_front_matter=strip_front_matter,
+            footnote_mode=eff_mode,
         )
         total_pages = len(doc)
     finally:

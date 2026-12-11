@@ -35,7 +35,10 @@ function isPlainObject(val) {
  *   default_roles: string[],
  *   docx_character_styles?: Array<Record<string, unknown>>,
  *   inline_formats?: Array<Record<string, unknown>>,
- *   inline_style_mapping?: Record<string, unknown>
+ *   inline_style_mapping?: Record<string, unknown>,
+ *   footnote_clusters?: Array<Record<string, unknown>>,
+ *   recommended_footnote_mode?: string,
+ *   saved_footnote_mode?: string | null
  * }}
  */
 export function assertFontScanContract(raw) {
@@ -59,13 +62,27 @@ export function assertFontScanContract(raw) {
   if (obj.inline_style_mapping !== undefined && !isPlainObject(obj.inline_style_mapping)) {
     throw new Error("[ContractViolation] FontScanResponse.inline_style_mapping must be an object.");
   }
+  if (obj.footnote_clusters !== undefined) {
+    if (!Array.isArray(obj.footnote_clusters) || !obj.footnote_clusters.every(isPlainObject)) {
+      throw new Error("[ContractViolation] FontScanResponse.footnote_clusters must be an array of objects.");
+    }
+  }
+  if (obj.recommended_footnote_mode !== undefined && typeof obj.recommended_footnote_mode !== "string") {
+    throw new Error("[ContractViolation] FontScanResponse.recommended_footnote_mode must be a string.");
+  }
+  if (obj.saved_footnote_mode !== undefined && obj.saved_footnote_mode !== null && typeof obj.saved_footnote_mode !== "string") {
+    throw new Error("[ContractViolation] FontScanResponse.saved_footnote_mode must be a string or null.");
+  }
   const result = /** @type {{
     fonts: Array<Record<string, unknown>>,
     docx_styles: string[],
     default_roles: string[],
     docx_character_styles?: Array<Record<string, unknown>>,
     inline_formats?: Array<Record<string, unknown>>,
-    inline_style_mapping?: Record<string, unknown>
+    inline_style_mapping?: Record<string, unknown>,
+    footnote_clusters?: Array<Record<string, unknown>>,
+    recommended_footnote_mode?: string,
+    saved_footnote_mode?: string | null
   }} */ (obj);
   return result;
 }
