@@ -161,6 +161,18 @@ export interface InlineFormatItem {
   readonly current_target: string;
 }
 
+export interface FootnoteClusterItem {
+  readonly family: string;
+  readonly family_label: string;
+  readonly font_name: string;
+  readonly size_pt: number;
+  readonly body_count: number;
+  readonly bottom_count: number;
+  readonly paired_count: number;
+  readonly sample_texts?: string[];
+  readonly recommended: boolean;
+}
+
 export interface FontScanResponse {
   readonly fonts: FontInfoItem[];
   readonly docx_styles?: string[];
@@ -169,6 +181,9 @@ export interface FontScanResponse {
   readonly docx_character_styles?: DocxCharacterStyleItem[];
   readonly inline_formats?: InlineFormatItem[];
   readonly inline_style_mapping?: Record<string, string>;
+  readonly footnote_clusters?: FootnoteClusterItem[];
+  readonly recommended_footnote_mode: string;
+  readonly saved_footnote_mode: string | null;
 }
 
 export interface FontMappingEntry {
@@ -182,6 +197,7 @@ export interface FontMappingSaveRequest {
   readonly mapping?: Record<string, FontMappingEntry>;
   readonly remove_keys?: string[];
   readonly inline_style_mapping: Record<string, unknown> | null;
+  readonly footnote_mode: string | null;
 }
 
 export interface FontMappingSaveResponse {

@@ -100,6 +100,7 @@ def extract_with_pymupdf(
     strip_front_matter: bool = False,
     inline_style_mapping=None,
     template_style_names=None,
+    footnote_mode: Optional[str] = None,
 ):
     """
     High-precision extraction using book_layout_extractor:
@@ -109,7 +110,10 @@ def extract_with_pymupdf(
     - Paragraph line-wrap reflow
     """
     output_stem = _validate_safe_stem(output_stem, output_dir)
+    from src.extraction.citation_and_footnote_utils import normalize_footnote_mode
     from src.scripts.book_layout_extractor import process_book_vector_pdf
+
+    eff_mode = normalize_footnote_mode(footnote_mode, no_footnote=bool(no_footnote))
 
     def on_progress(percent, msg):
         print(json.dumps({"progress": percent, "message": msg}))
@@ -121,7 +125,9 @@ def extract_with_pymupdf(
         output_stem=output_stem,
         style_mapping=style_mapping,
         progress_callback=on_progress,
-        enable_footnotes=not no_footnote,
+        enable_footnotes=(eff_mode != "none"),
+        no_footnote=(eff_mode == "none"),
+        footnote_mode=eff_mode,
         ai_kaiti=ai_kaiti,
         ai_kaiti_threshold=ai_kaiti_threshold,
         fonts_json_path=fonts_json_path,
@@ -155,12 +161,17 @@ def main(argv: Optional[list[str]] = None):
     parser.add_argument("--left_ratio", type=float, default=0.0)
     parser.add_argument("--right_ratio", type=float, default=0.0)
     parser.add_argument("--no_footnote", action="store_true", help="Disable footnote extraction and matching")
+    parser.add_argument("--footnote_mode", "--footnote-mode", dest="footnote_mode", type=str, default=None, help="Footnote mode: none, auto, circled, bracket, hex_bracket, superscript")
     parser.add_argument("--ai_kaiti", action="store_true", help="Enable Gemini Vision AI Kaiti detection")
     parser.add_argument("--ai_kaiti_threshold", type=float, default=0.65, help="Confidence threshold for AI Kaiti detection")
     parser.add_argument("--preserve-inline-formatting", "--preserve_inline_formatting", dest="preserve_inline_formatting", action="store_true", help="Emit inline sup/sub/italic/bold formatting in body text")
     parser.add_argument("--strip-front-matter", "--strip_front_matter", dest="strip_front_matter", action="store_true", help="Strip detected TOC and copyright front-matter pages")
     args = parser.parse_args(argv)
     args.output_stem = _validate_safe_stem(args.output_stem, args.output_dir)
+
+    from src.extraction.citation_and_footnote_utils import normalize_footnote_mode
+    eff_fn_mode = normalize_footnote_mode(args.footnote_mode, no_footnote=bool(args.no_footnote))
+    eff_no_footnote = eff_fn_mode == "none"
 
     if args.style_mapping_file and os.path.exists(args.style_mapping_file):
         try:
@@ -206,7 +217,8 @@ def main(argv: Optional[list[str]] = None):
             args.output_dir,
             args.style_mapping,
             output_stem=args.output_stem,
-            no_footnote=args.no_footnote,
+            no_footnote=eff_no_footnote,
+            footnote_mode=eff_fn_mode,
             ai_kaiti=args.ai_kaiti,
             ai_kaiti_threshold=args.ai_kaiti_threshold,
             fonts_json_path=args.fonts_json,
@@ -226,7 +238,8 @@ def main(argv: Optional[list[str]] = None):
                 output_stem=args.output_stem,
                 style_mapping=args.style_mapping,
                 style_mapping_file=args.style_mapping_file,
-                no_footnote=args.no_footnote,
+                no_footnote=eff_no_footnote,
+                footnote_mode=eff_fn_mode,
                 image_dir=None
             )
             if hasattr(process_ocr, "main"):
@@ -242,13 +255,14 @@ def main(argv: Optional[list[str]] = None):
                     sys.executable, process_ocr_path, 
                     "--file", args.file, 
                     "--output_dir", args.output_dir, 
-                    "--style_mapping", args.style_mapping
+                    "--style_mapping", args.style_mapping,
+                    "--footnote_mode", eff_fn_mode,
                 ]
                 if args.style_mapping_file:
                     cmd.extend(["--style_mapping_file", args.style_mapping_file])
                 if args.output_stem:
                     cmd.extend(["--output_stem", args.output_stem])
-                if args.no_footnote:
+                if eff_no_footnote:
                     cmd.append("--no_footnote")
                 import subprocess
                 proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")

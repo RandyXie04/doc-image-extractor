@@ -196,6 +196,18 @@ class InlineFormatItem(StrictApiSchema):
     current_target: str = "direct"
 
 
+class FootnoteClusterItem(StrictApiSchema):
+    family: str
+    family_label: str
+    font_name: str
+    size_pt: float
+    body_count: int = Field(default=0, ge=0)
+    bottom_count: int = Field(default=0, ge=0)
+    paired_count: int = Field(default=0, ge=0)
+    sample_texts: List[str] = Field(default_factory=list)
+    recommended: bool = False
+
+
 class FontScanResponse(StrictApiSchema):
     fonts: List[FontInfoItem]
     docx_styles: List[str] = Field(default_factory=list)
@@ -204,6 +216,9 @@ class FontScanResponse(StrictApiSchema):
     docx_character_styles: List[DocxCharacterStyleItem] = Field(default_factory=list)
     inline_formats: List[InlineFormatItem] = Field(default_factory=list)
     inline_style_mapping: Dict[str, str] = Field(default_factory=dict)
+    footnote_clusters: List[FootnoteClusterItem] = Field(default_factory=list)
+    recommended_footnote_mode: str = "none"
+    saved_footnote_mode: Optional[str] = None
 
 
 class FontMappingEntry(StrictApiSchema):
@@ -217,6 +232,7 @@ class FontMappingSaveRequest(StrictApiSchema):
     mapping: Dict[str, FontMappingEntry] = Field(default_factory=dict)
     remove_keys: List[str] = Field(default_factory=list)
     inline_style_mapping: Optional[Dict[str, Any]] = None
+    footnote_mode: Optional[str] = None
 
 
 class FontMappingSaveResponse(StrictApiSchema):

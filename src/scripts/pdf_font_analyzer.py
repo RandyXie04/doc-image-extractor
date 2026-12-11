@@ -33,7 +33,7 @@ _INLINE_FORMAT_LABELS: dict[str, str] = {
     "inline_subscript": "行內下標",
     "inline_italic": "行內斜體",
 }
-_RESERVED_FONTS_JSON_KEYS = frozenset({"_inline_style_mapping"})
+_RESERVED_FONTS_JSON_KEYS = frozenset({"_inline_style_mapping", "_footnote_mode"})
 
 _ITALIC_FONT_NAME_RE = re.compile(r"(?:italic|oblique|slant|ital\b|[-_,]it\b)", re.I)
 _KAITI_FONT_NAME_RE = re.compile(r"(?:kaiti|kai_ti|fzkt|fzkai|stkaiti|fangsong|fang_song|fzfs|stfangsong|楷|仿宋)", re.I)
@@ -41,6 +41,17 @@ _CJK_IDEOGRAPH_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _CIRCLED_ONLY_RE = re.compile(r"^[\u2460-\u24ff\u2780-\u2793\u3251-\u325f\s]+$")
 _BOTTOM_FN_MARKER_RE = re.compile(r"^\s*(?:[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]|\[\d+\]|\d+[.)]?)\s*$")
 _LATIN_CHAR_RE = re.compile(r"[A-Za-z]")
+
+_FN_FAMILY_LABELS: dict[str, str] = {
+    "circled": "圓圈數字 ① ② ③",
+    "bracket": "方括號 [1] [2]",
+    "hex_bracket": "六角括號 〔1〕 〔2〕",
+    "superscript": "純數字上標 1 2",
+}
+_CLUSTER_CIRCLED_RE = re.compile(r"[\u2460-\u24ff\u2780-\u2793\u3251-\u325f]")
+_CLUSTER_BRACKET_RE = re.compile(r"[\[［]\s*(\d{1,3})\s*[\]］]")
+_CLUSTER_HEX_RE = re.compile(r"[〔【]\s*(\d{1,3})\s*[〕】]")
+_CLUSTER_USUP_RE = re.compile(r"[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+")
 
 
 def scan_pdf_fonts(pdf_path: str, max_samples: int = 3, max_sample_len: int = 60) -> list[dict]:
@@ -609,11 +620,264 @@ def load_fonts_json(fonts_json_path: str) -> dict:
     return normalized
 
 
+def load_footnote_mode(fonts_json_path: str) -> Optional[str]:
+    """Read persisted `_footnote_mode` from `fonts.json` if present and valid."""
+    raw = _read_raw_fonts_json(fonts_json_path, allow_default_fallback=False)
+    val = raw.get("_footnote_mode")
+    if isinstance(val, str) and val.strip():
+        return val.strip().lower()
+    return None
+
+
+def scan_pdf_footnote_marker_clusters(pdf_path: str, max_samples: int = 3) -> tuple[list[dict[str, Any]], str]:
+    """
+    Scan candidate superscript / footnote marker clusters across the PDF grouped by
+    (family, font_name, size_pt), computing body_count, page-bottom bottom_count,
+    and bidirectional same-page paired_count for manual review in the UI modal.
+    Returns (clusters, recommended_footnote_mode).
+    """
+    from src.extraction.citation_and_footnote_utils import CIRCLED_MAP, _SUPERSCRIPT_CHAR_MAP
+
+    def _sup_to_int(tok: str) -> int:
+        digits = "".join(str(_SUPERSCRIPT_CHAR_MAP[c]) for c in tok if c in _SUPERSCRIPT_CHAR_MAP)
+        return int(digits) if digits else 1
+
+    # Pass 1: Determine dominant raw body font size via character histogram
+    size_char_hist: dict[float, int] = {}
+    with fitz.open(pdf_path) as doc:
+        sample_step = 1 if len(doc) <= 80 else max(1, len(doc) // 60)
+        for p_idx in range(0, len(doc), sample_step):
+            for b in getattr(doc[p_idx], "get_text")("dict").get("blocks", []):
+                if b.get("type") != 0:
+                    continue
+                for ln in b.get("lines", []):
+                    for sp in ln.get("spans", []):
+                        txt = (sp.get("text") or "").strip()
+                        if txt:
+                            sz = round(float(sp.get("size") or 0.0), 1)
+                            if 6.0 <= sz <= 24.0:
+                                size_char_hist[sz] = size_char_hist.get(sz, 0) + len(txt)
+        body_size = max(size_char_hist.items(), key=lambda kv: kv[1])[0] if size_char_hist else 10.5
+
+        clusters: dict[tuple[str, str, float], dict[str, Any]] = {}
+        bottom_pairs_by_fam: dict[str, set[tuple[int, int]]] = {}
+        bottom_count_by_fam: dict[str, int] = {}
+
+        def _ensure_cluster(fam: str, font_n: str, sz_pt: float) -> dict[str, Any]:
+            key = (fam, font_n, sz_pt)
+            if key not in clusters:
+                clusters[key] = {
+                    "family": fam,
+                    "family_label": _FN_FAMILY_LABELS.get(fam, fam),
+                    "font_name": font_n,
+                    "size_pt": sz_pt,
+                    "body_count": 0,
+                    "bottom_count": 0,
+                    "paired_count": 0,
+                    "sample_texts": [],
+                    "recommended": False,
+                    "_body_pairs": set(),
+                }
+            return clusters[key]
+
+        for p_idx in range(len(doc)):
+            page = doc[p_idx]
+            page_num = p_idx + 1
+            page_h = float(page.rect.height or 800.0)
+            page_w = float(page.rect.width or 600.0)
+
+            # Fast separator-rule + table-box probe (only check drawings/tables when vector rules exist)
+            fn_rule_y: Optional[float] = None
+            table_rects: list[tuple[float, float, float, float]] = []
+            drawings = page.get_drawings()
+            if drawings:
+                rule_cands: list[float] = []
+                for dr in drawings:
+                    r = dr.get("rect")
+                    if not r:
+                        continue
+                    rw = float(r.x1 - r.x0)
+                    rh = float(r.y1 - r.y0)
+                    if rh <= 2.5 and 25.0 <= rw <= page_w * 0.50 and (page_h * 0.45) <= float(r.y0) <= (page_h * 0.90):
+                        rule_cands.append(float(r.y0))
+                if rule_cands:
+                    fn_rule_y = min(rule_cands)
+                if len(drawings) >= 4:
+                    try:
+                        tf = getattr(page, "find_tables")()
+                        for t in getattr(tf, "tables", []) or []:
+                            tb = getattr(t, "bbox", None)
+                            if tb and len(tb) >= 4:
+                                table_rects.append((float(tb[0]), float(tb[1]), float(tb[2]), float(tb[3])))
+                    except Exception:
+                        pass
+
+            def _in_table(bb: Any) -> bool:
+                if not table_rects or not bb or len(bb) < 4:
+                    return False
+                cx = (float(bb[0]) + float(bb[2])) * 0.5
+                cy = (float(bb[1]) + float(bb[3])) * 0.5
+                return any(tx0 - 2.0 <= cx <= tx1 + 2.0 and ty0 - 2.0 <= cy <= ty1 + 2.0 for tx0, ty0, tx1, ty1 in table_rects)
+
+            for b in getattr(page, "get_text")("dict").get("blocks", []):
+                if b.get("type") != 0:
+                    continue
+                bbox = b.get("bbox", [0.0, 0.0, 0.0, 0.0])
+                by0 = float(bbox[1])
+                if by0 < page_h * 0.06 or by0 > page_h * 0.93 or _in_table(bbox):
+                    continue
+                b_txt = "".join(s.get("text", "") for ln in b.get("lines", []) for s in ln.get("spans", [])).strip()
+                if not b_txt:
+                    continue
+                b_sizes = [float(s.get("size") or 0.0) for ln in b.get("lines", []) for s in ln.get("spans", []) if (s.get("text") or "").strip()]
+                b_avg_sz = (sum(b_sizes) / len(b_sizes)) if b_sizes else body_size
+                b_min_sz = min(b_sizes) if b_sizes else body_size
+                is_bottom_zone = (
+                    (fn_rule_y is not None and by0 >= fn_rule_y - 4.0 and b_min_sz <= body_size - 0.8)
+                    or (fn_rule_y is None and by0 >= page_h * 0.55 and b_avg_sz <= body_size - 0.85)
+                )
+
+                if is_bottom_zone:
+                    # Check trailing table note guard before classifying as page-bottom footnote
+                    is_near_table = any(
+                        tx0 - 15.0 <= float(bbox[2]) and float(bbox[0]) <= tx1 + 15.0 and 0.0 <= (by0 - ty1) <= 28.0
+                        for tx0, ty0, tx1, ty1 in table_rects
+                    )
+                    if is_near_table and (fn_rule_y is None or by0 < fn_rule_y - 4.0):
+                        continue
+                    stripped = b_txt.lstrip()
+                    for m_c in _CLUSTER_CIRCLED_RE.finditer(stripped[:4]):
+                        ch = m_c.group(0)
+                        if stripped.startswith(ch):
+                            nid = CIRCLED_MAP.get(ch, 1)
+                            bottom_count_by_fam["circled"] = bottom_count_by_fam.get("circled", 0) + 1
+                            bottom_pairs_by_fam.setdefault("circled", set()).add((page_num, nid))
+                            break
+                    m_br = _CLUSTER_BRACKET_RE.match(stripped)
+                    if m_br:
+                        nid = int(m_br.group(1))
+                        bottom_count_by_fam["bracket"] = bottom_count_by_fam.get("bracket", 0) + 1
+                        bottom_pairs_by_fam.setdefault("bracket", set()).add((page_num, nid))
+                    m_hx = _CLUSTER_HEX_RE.match(stripped)
+                    if m_hx:
+                        nid = int(m_hx.group(1))
+                        bottom_count_by_fam["hex_bracket"] = bottom_count_by_fam.get("hex_bracket", 0) + 1
+                        bottom_pairs_by_fam.setdefault("hex_bracket", set()).add((page_num, nid))
+                    m_us = _CLUSTER_USUP_RE.match(stripped)
+                    if m_us:
+                        nid = _sup_to_int(m_us.group(0))
+                        bottom_count_by_fam["superscript"] = bottom_count_by_fam.get("superscript", 0) + 1
+                        bottom_pairs_by_fam.setdefault("superscript", set()).add((page_num, nid))
+                    elif re.match(r"^\d{1,3}\s+(?=[^\d])", stripped) and not re.match(r"^(?:18|19|20)\d{2}\b", stripped):
+                        nid = int(re.match(r"^(\d{1,3})", stripped).group(1))  # type: ignore[union-attr]
+                        bottom_count_by_fam["superscript"] = bottom_count_by_fam.get("superscript", 0) + 1
+                        bottom_pairs_by_fam.setdefault("superscript", set()).add((page_num, nid))
+                    continue
+
+                # Body zone span inspection
+                for ln in b.get("lines", []):
+                    spans = [s for s in ln.get("spans", []) if s.get("text", "")]
+                    if not spans:
+                        continue
+                    ln_txt = "".join(s.get("text", "") for s in spans)
+                    ln_non_ws = [s for s in spans if s.get("text", "").strip()]
+                    ln_sizes = [float(s.get("size") or 0.0) for s in ln_non_ws if float(s.get("size") or 0.0) > 0]
+                    ref_sz = max(ln_sizes) if ln_sizes else body_size
+                    pos = 0
+                    for sp_i, sp in enumerate(spans):
+                        sp_txt = sp.get("text", "")
+                        sp_len = len(sp_txt)
+                        sp_font = (sp.get("font") or "Unknown").split("+")[-1]
+                        sp_sz = round(float(sp.get("size") or ref_sz), 1)
+                        sp_flags = int(sp.get("flags") or 0)
+                        is_small_or_sup = bool((sp_flags & 1) or sp_sz <= body_size * 0.88)
+
+                        # 1. Circled markers
+                        for mc in _CLUSTER_CIRCLED_RE.finditer(sp_txt):
+                            abs_p = pos + mc.start()
+                            prev_c = ln_txt[abs_p - 1] if abs_p > 0 else ""
+                            next_c = ln_txt[abs_p + 1] if abs_p + 1 < len(ln_txt) else ""
+                            if not is_small_or_sup and ((prev_c and re.match(r"[A-Za-z0-9]", prev_c)) or (next_c and re.match(r"[∶:/\\\-]", next_c))):
+                                continue
+                            cl = _ensure_cluster("circled", sp_font, sp_sz)
+                            cl["body_count"] += 1
+                            nid = CIRCLED_MAP.get(mc.group(0), 1)
+                            cl["_body_pairs"].add((page_num, nid))
+                            if len(cl["sample_texts"]) < max_samples:
+                                snip = ln_txt[max(0, abs_p - 10):min(len(ln_txt), abs_p + 14)].strip()
+                                if snip and snip not in cl["sample_texts"]:
+                                    cl["sample_texts"].append(snip)
+
+                        # 2. Square bracket [N]
+                        for mbr in _CLUSTER_BRACKET_RE.finditer(sp_txt):
+                            cl = _ensure_cluster("bracket", sp_font, sp_sz)
+                            cl["body_count"] += 1
+                            cl["_body_pairs"].add((page_num, int(mbr.group(1))))
+                            if len(cl["sample_texts"]) < max_samples:
+                                abs_p = pos + mbr.start()
+                                snip = ln_txt[max(0, abs_p - 10):min(len(ln_txt), abs_p + 16)].strip()
+                                if snip and snip not in cl["sample_texts"]:
+                                    cl["sample_texts"].append(snip)
+
+                        # 3. Hexagonal bracket 〔N〕
+                        for mhx in _CLUSTER_HEX_RE.finditer(sp_txt):
+                            cl = _ensure_cluster("hex_bracket", sp_font, sp_sz)
+                            cl["body_count"] += 1
+                            cl["_body_pairs"].add((page_num, int(mhx.group(1))))
+                            if len(cl["sample_texts"]) < max_samples:
+                                abs_p = pos + mhx.start()
+                                snip = ln_txt[max(0, abs_p - 10):min(len(ln_txt), abs_p + 16)].strip()
+                                if snip and snip not in cl["sample_texts"]:
+                                    cl["sample_texts"].append(snip)
+
+                        # 4. Raised pure numeric superscript (or Unicode superscript)
+                        stripped_sp = sp_txt.strip()
+                        if _CLUSTER_USUP_RE.fullmatch(stripped_sp):
+                            cl = _ensure_cluster("superscript", sp_font, sp_sz)
+                            cl["body_count"] += 1
+                            cl["_body_pairs"].add((page_num, _sup_to_int(stripped_sp)))
+                            if len(cl["sample_texts"]) < max_samples:
+                                snip = ln_txt[max(0, pos - 10):min(len(ln_txt), pos + sp_len + 10)].strip()
+                                if snip and snip not in cl["sample_texts"]:
+                                    cl["sample_texts"].append(snip)
+                        elif re.fullmatch(r"\d{1,3}", stripped_sp) and is_small_or_sup:
+                            prev_t = "".join(s.get("text", "") for s in spans[:sp_i]).rstrip()
+                            if not re.search(r"(?:\d|cm|mm|km|mg|kg|ml|g|l|m)\s*$", prev_t, re.I):
+                                cl = _ensure_cluster("superscript", sp_font, sp_sz)
+                                cl["body_count"] += 1
+                                cl["_body_pairs"].add((page_num, int(stripped_sp)))
+                                if len(cl["sample_texts"]) < max_samples:
+                                    snip = ln_txt[max(0, pos - 10):min(len(ln_txt), pos + sp_len + 10)].strip()
+                                    if snip and snip not in cl["sample_texts"]:
+                                        cl["sample_texts"].append(snip)
+
+                        pos += sp_len
+
+    out_clusters: list[dict[str, Any]] = []
+    for cl in clusters.values():
+        fam = cl["family"]
+        b_pairs = bottom_pairs_by_fam.get(fam, set())
+        paired = len(cl["_body_pairs"] & b_pairs)
+        cl["bottom_count"] = bottom_count_by_fam.get(fam, 0)
+        cl["paired_count"] = paired
+        cl.pop("_body_pairs", None)
+        out_clusters.append(cl)
+
+    out_clusters.sort(key=lambda c: (-c["paired_count"], -c["bottom_count"], -c["body_count"]))
+    recommended_mode = "none"
+    if out_clusters and out_clusters[0]["paired_count"] > 0:
+        out_clusters[0]["recommended"] = True
+        recommended_mode = str(out_clusters[0]["family"])
+
+    return out_clusters, recommended_mode
+
+
 def save_fonts_json(
     fonts_json_path: str,
     mapping: dict,
     remove_keys: Optional[list] = None,
     inline_style_mapping: Optional[dict] = None,
+    footnote_mode: Optional[str] = None,
 ) -> None:
     """將字體角色與行內字元樣式對應表寫入 fonts.json（尊重明確 session 路徑，不污染全域預設）。"""
     raw_existing = _read_raw_fonts_json(fonts_json_path, allow_default_fallback=False)
@@ -652,7 +916,7 @@ def save_fonts_json(
                 continue
             existing_fonts[k] = v
 
-    if isinstance(inline_style_mapping, dict):
+    if inline_style_mapping is not None and isinstance(inline_style_mapping, dict):
         for cat in INLINE_FORMAT_CATEGORIES:
             val = inline_style_mapping.get(cat)
             if isinstance(val, str) and val.strip():
@@ -660,6 +924,14 @@ def save_fonts_json(
 
     if inline_store:
         existing_fonts["_inline_style_mapping"] = inline_store
+
+    preserved_fn_mode = raw_existing.get("_footnote_mode")
+    if isinstance(footnote_mode, str) and footnote_mode.strip():
+        existing_fonts["_footnote_mode"] = footnote_mode.strip().lower()
+    elif isinstance(mapping, dict) and isinstance(mapping.get("_footnote_mode"), str):
+        existing_fonts["_footnote_mode"] = str(mapping["_footnote_mode"]).strip().lower()
+    elif isinstance(preserved_fn_mode, str) and preserved_fn_mode.strip():
+        existing_fonts["_footnote_mode"] = preserved_fn_mode.strip().lower()
 
     parent_dir = os.path.dirname(os.path.abspath(fonts_json_path))
     if parent_dir:
@@ -804,6 +1076,8 @@ def analyze_pdf_for_ui(pdf_path: str, template_path: Optional[str], fonts_json_p
     """
     fonts = scan_pdf_fonts(pdf_path)
     inline_formats_raw = scan_pdf_inline_formats(pdf_path)
+    footnote_clusters, recommended_footnote_mode = scan_pdf_footnote_marker_clusters(pdf_path)
+    saved_footnote_mode = load_footnote_mode(fonts_json_path)
     docx_styles = read_docx_styles(template_path) if template_path else []
     docx_style_profiles = []
     docx_character_styles: list[dict[str, Any]] = []
@@ -892,6 +1166,9 @@ def analyze_pdf_for_ui(pdf_path: str, template_path: Optional[str], fonts_json_p
         "inline_formats": inline_formats,
         "inline_style_mapping": inline_style_mapping,
         "default_roles": default_roles,
+        "footnote_clusters": footnote_clusters,
+        "recommended_footnote_mode": recommended_footnote_mode,
+        "saved_footnote_mode": saved_footnote_mode,
     }
 
 

@@ -878,3 +878,46 @@ ADR-017（記錄於 `docs/DECISIONS.md`）：建立四向獨立裁切感知與�
   - 真實樣本 `AAAS本`（`7f076361-e400-4640-a094-0b46238bf1fb.pdf`，269 頁，左右裁切 12%）端到端暫存驗證：`footnotes_matched = 269, footnotes_fallback = 0`，0 筆空腳注、正文 0 殘留圓圈數字、`.docx` 0 字面 `:::`、`word/footnotes.xml` 計 269 筆。
   - `python -m pyright` 嚴格閘門與修改檔案全數 `0 errors, 0 warnings, 0 informations`；`compileall` 與 `generate_ts_contracts.py --check` 通過。
   - 全套非 `heavy` 回歸測試：`798 passed, 17 skipped, 83 deselected, 0 failed`（本機未安裝 `ruff`，已記錄待 GitHub Actions CI 驗證）。
+
+---
+
+## BUG-022 — 多體系上標混排（`①` 與 `〔1〕`）腳注誤配對、表格表注抽離與文繞圖圖說縫字
+
+### Bug Description
+
+處理商用排版書籍 `FTX1.pdf`（《中國古代軍事技術史》，201 頁，`StructTreeRoot=False`）時，全自動整稿腳注管線出現五項連鎖異常：
+1. 正文同時存在末頁參考文獻上標 `〔1〕`、`〔2〕`（168 處）與當頁圓圈數字腳注 `①`～`⑥`（655 處），`try_replace_variant_marker` 與 `try_replace_alpha_fallback` 跨體系盲猜替換導致 `〔1〕` 甚至圖說 `C 型`（p.178）被轉成 `[^pX_Y]`，且相同 ID 重複配對、未匹配標記（如 `[^p3_6]`）巢狀寫入 `[^p3_4]` 定義末尾，並在 `.docx` 殘留字面 `[^p3_6]`。
+2. 多行腳注折返左移（p.3 `B45` `x0=92.3 < ① x0=107.9`）依整個區塊外框 `bbox[0]` 排序反轉段落順序；分隔線下遇生僻字局部放大（p.30 `①八十偩...` `10.3pt`）因整塊平均字級超門檻而被刷回正文。
+3. 表格儲存格上標（如 `相邦建君铍①`）及 PyMuPDF 框線外緊鄰表下之表注（p.160 `①②③旧著都将铍误为剑...`、p.161 `①疑为铍之误。`）遭抽離／替換為當頁腳注，同字級平排地層符號（p.82 `T221⑦∶21`）亦受同類符號誤傷風險影響。
+4. 旁側文繞圖下方窄幅圖說（p.3 `图1-1`、p.4 `图1-2`、p.178 `图3-20` / `C 型。` 等 88+ 頁）在物理行縫合與 Y-band 交錯排序中橫向縫入左側正文段落句中。
+5. 主畫面僅具單一「`無腳注純內文`」反向核取框，無法由人工預檢並鎖定單一當頁腳注體系。
+
+### Status
+
+CLOSED
+
+### Root Cause
+
+1. **未區分方括號與六角括號且允許跨體系降級盲猜**：`get_footnote_marker_family()` 將 `[1]` 與 `〔1〕` 同歸為 `"bracket"`；`_replace_fn_markers_in_text()` 未跳過已匹配之 `fn` 項目且盲目執行 `try_replace_variant_marker()` 與 `try_replace_alpha_fallback()`。
+2. **區塊排序與字級檢定未考慮折返左移與局部生僻字膨脹**：`_sort_blocks_by_row_and_x()` 採多行區塊外框 `bbox[0]`；`_is_footnote_sized_block()` 對分隔線下含小字注標之區塊無局部膨脹容忍。
+3. **表格／表注與正文平排符號缺乏原位隔離機制**：`_table_to_markdown_and_notes()` 與 `reconstructed_table` 直接呼叫 `_replace_fn_markers_in_text()`；表框緊鄰下方之表注未納入隔離保護且無字元長度加權字級防護（p.83 正文行因夾帶雙小字上標拉低未加權均值）。
+4. **物理行縫合早於文繞圖隔離且缺少旁側圖說辨識**：`_stitch_body_lines_into_blocks()` 不知圖片邊界便縫合同行片段，且 `_organize_figure_groups_and_captions()` 僅處理雙圖以上群組而跳過單張文繞圖。
+5. **頁底孤立腳注仍強行合成 `[^pX_Y]`**：`fn_rule_y` 存在時無條件通過驗證並以 `page_paragraphs[-1]` 強行附加降級錨點，形成巢狀標籤。
+
+### Decision Gate
+
+ADR-018（記錄於 `docs/DECISIONS.md`）：導入單一腳注體系選擇器（預設 `none`、支援 `auto`／`circled`／`bracket`／`hex_bracket`／`superscript`，維持 `no_footnote` 向後相容）、字體對應 Modal 候選注標叢集預檢與雙向同步、表格／表注與平排符號原位保護、頁底孤立腳注原位保留於頁末一般段落並寫入審計，以及文繞圖圖說防縫合與成組隔離。
+
+### Resolution
+
+- `src/extraction/citation_and_footnote_utils.py`：拆分 `bracket` 與 `hex_bracket`、新增 `normalize_footnote_mode()` 與 `try_replace_same_family_marker()`、鎖定單一體系停用跨體系／字母盲猜、禁止重複替換已配對項目並排除 `T221⑦∶21` 類平排代碼拆分。
+- `src/scripts/book_layout_extractor.py`：改用 `_block_first_line_x0()` 排序；新增 `_find_trailing_table_note_block_ids()` 與 `_mask_non_superscript_inline_circled()`；新增純數字上標幾何配對（`_replace_numeric_superscript_spans_in_line()` / `_body_blocks_have_numeric_superscript_callout()`）；`_detect_footnote_separator_y()` 與 `_is_footnote_sized_block()` 同步支援分隔線下單一腳注遇生僻字之局部字級膨脹容忍；頁底孤立腳注（含無分隔線同區塊混排之未匹配條目）改為頁末一般段落＋審計紀錄（0 重複／0 巢狀定義）；新增 `_collect_protected_wrap_caption_block_ids()`（支援人工指定「圖說」角色）與 `_isolate_wraparound_figures_and_captions()`（併合連續圖說行並隔離於繞排正文之外）。
+- `src/scripts/process_ocr.py`：Surya OCR 通道同步支援 `footnote_mode` 單一體系鎖定、跳過表格區塊與保留頁底孤立注釋（含終段替換失敗寫入 `ORPHAN` 審計）。
+- `src/scripts/pdf_font_analyzer.py`：新增 `scan_pdf_footnote_marker_clusters()` 與 `_footnote_mode` 持久化（`load_footnote_mode` / `save_fonts_json`）。
+- `src/web/schemas.py`、`src/scripts/generate_ts_contracts.py`、`frontend/src/types/contracts.ts`、`frontend/src/api/ocrClient.ts`、`src/web/static/js/ocr_contracts.js`、`src/web/routers/ocr_router.py`、`src/scripts/pdf_engine_dispatcher.py` 與 `src/web/static/ocr_pipeline.html`：補齊 `FootnoteClusterItem` TS 契約匯出與未解析型別檢查、移除殘留 `noFootnoteToggle` 引用錯誤（`ReferenceError`），並將主畫面與 Modal 升級為雙向即時同步之 `當頁腳注` 選擇器。
+- `tests/test_footnote_selector_and_layout_fixes.py`：新增 14 項單元與回歸測試涵蓋全部規範、邊界幾何、HTML 無過時引用及 TS 契約完整性。
+- 驗證：
+  - `FTX1.pdf` 全書 201 頁實證（`footnote_mode='circled'`，`preserve_inline_formatting=True`）：`footnotes_matched = 656, footnotes_fallback = 0, footnotes_orphan_kept = 0`；`.md` 與 `.docx`（`word/document.xml`、`word/footnotes.xml`）0 重複 ID、0 巢狀定義、0 字面 `[^pX_Y]` 殘留，關鍵頁（p.3、p.4、p.30、p.51、p.82、p.83、p.160–161、p.178）全數通過驗證。
+  - `python -m pytest tests/test_footnote_selector_and_layout_fixes.py -v`：`14 passed`。
+  - `python -m pyright` 嚴格閘門與所有新增／修改 `.py` 檔案：`0 errors, 0 warnings, 0 informations`；`compileall` 與 `generate_ts_contracts.py --check` 通過。
+  - 全套非 `heavy` CI 回歸測試：`828 passed, 17 skipped, 0 failed`（本機未安裝 `ruff` 與 `node`，交由 GitHub Actions CI 驗證）。

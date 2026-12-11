@@ -446,11 +446,15 @@ async def upload_and_run_ocr(
     start_page: int = Form(0),
     end_page: int = Form(0),
     no_footnote: bool = Form(True),
+    footnote_mode: Optional[str] = Form(None),
     repeat_table_header: bool = Form(False),
     ai_kaiti: bool = Form(False),
     ai_kaiti_threshold: float = Form(0.65),
 ) -> OcrRunStartResponse:
     """Launch full-automatic OCR layout pipeline under GPU concurrency guard."""
+    from src.extraction.citation_and_footnote_utils import normalize_footnote_mode
+    eff_footnote_mode = normalize_footnote_mode(footnote_mode, no_footnote=bool(no_footnote))
+    eff_no_footnote = eff_footnote_mode == "none"
     normalized_orig: Optional[str] = None
     if filename_orig is not None and filename_orig != "":
         normalized_orig = strip_known_doc_extension(_validate_output_stem(filename_orig))
@@ -553,7 +557,8 @@ async def upload_and_run_ocr(
                 "repeat_table_header": bool(repeat_table_header),
                 "ai_kaiti": ai_kaiti,
                 "ai_kaiti_threshold": ai_kaiti_threshold,
-                "no_footnote": no_footnote,
+                "no_footnote": eff_no_footnote,
+                "footnote_mode": eff_footnote_mode,
             },
         )
     )
@@ -578,6 +583,7 @@ async def upload_and_run_ocr(
         fonts_json_arg: str,
         eng: str,
         skip_footnotes: bool,
+        fn_mode_arg: str,
         repeat_tbl_hdr: bool,
         ai_kaiti_on: bool,
         ai_kaiti_thresh: float,
@@ -650,6 +656,8 @@ async def upload_and_run_ocr(
                     "--strip-front-matter",
                     "--style_mapping_file",
                     str(style_map_file_path),
+                    "--footnote_mode",
+                    fn_mode_arg,
                 ]
                 if skip_footnotes:
                     cmd.append("--no_footnote")
@@ -843,7 +851,8 @@ async def upload_and_run_ocr(
             effective_style_map,
             str(effective_fonts_json),
             engine,
-            no_footnote,
+            eff_no_footnote,
+            eff_footnote_mode,
             bool(repeat_table_header),
             ai_kaiti,
             ai_kaiti_threshold,
@@ -1296,6 +1305,7 @@ async def save_font_mapping_endpoint(payload: FontMappingSaveRequest) -> FontMap
     (`PATHS.scratch_dir/font_mappings/{safe_file_id}.json`)，並產生 `--style-mapping-file` JSON。
     """
     import inspect
+    from src.extraction.citation_and_footnote_utils import VALID_FOOTNOTE_MODES, normalize_footnote_mode
     from src.scripts.gemma_layout_assistant import sanitize_diagnostic_text
     from src.scripts.pdf_font_analyzer import save_fonts_json
 
@@ -1306,8 +1316,13 @@ async def save_font_mapping_endpoint(payload: FontMappingSaveRequest) -> FontMap
         if payload.inline_style_mapping is not None
         else None
     )
+    norm_fn_mode: Optional[str] = None
+    if isinstance(payload.footnote_mode, str) and payload.footnote_mode.strip():
+        cand_mode = normalize_footnote_mode(payload.footnote_mode)
+        if cand_mode in VALID_FOOTNOTE_MODES:
+            norm_fn_mode = cand_mode
 
-    if not mapping_raw and not remove_keys and norm_inline is None:
+    if not mapping_raw and not remove_keys and norm_inline is None and norm_fn_mode is None:
         return FontMappingSaveResponse(
             status="success",
             saved=0,
@@ -1335,19 +1350,24 @@ async def save_font_mapping_endpoint(payload: FontMappingSaveRequest) -> FontMap
                 "remove_keys": remove_keys,
                 "inline_style_mapping": norm_inline,
             }
+            if "footnote_mode" in save_sig.parameters and norm_fn_mode is not None:
+                save_kwargs["footnote_mode"] = norm_fn_mode
             save_fonts_json(str(session_fonts_path), mapping, **save_kwargs)
         else:
             if not session_fonts_path.exists():
                 session_fonts_path.write_text("{}", encoding="utf-8")
             save_fonts_json(str(session_fonts_path), mapping, remove_keys=remove_keys)
-            if norm_inline is not None:
+            if norm_inline is not None or norm_fn_mode is not None:
                 try:
                     cur_data = _json.loads(session_fonts_path.read_text(encoding="utf-8"))
                 except Exception:
                     cur_data = {}
                 if not isinstance(cur_data, dict):
                     cur_data = {}
-                cur_data["_inline_style_mapping"] = norm_inline
+                if norm_inline is not None:
+                    cur_data["_inline_style_mapping"] = norm_inline
+                if norm_fn_mode is not None:
+                    cur_data["_footnote_mode"] = norm_fn_mode
                 session_fonts_path.write_text(
                     _json.dumps(cur_data, ensure_ascii=False, indent=2),
                     encoding="utf-8",
