@@ -279,6 +279,15 @@ class FormulaTaskStatusResponse(StrictApiSchema):
     final_files: Dict[str, str] = Field(default_factory=dict)
 
 
+class LatexStudioRecognizeResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    latex: str
+    mathml: str
+    engine: str = "pdf_extract_mfr.onnx"
+    active_provider: str = "CPUExecutionProvider"
+    elapsed_ms: float = Field(..., ge=0.0)
+
+
 # ---------------------------------------------------------------------------
 # P2-D: Utility Subpages & Global Sidebar (`extract_images`, `founder_repair`, `sidebar`)
 # ---------------------------------------------------------------------------

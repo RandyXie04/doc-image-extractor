@@ -39,6 +39,7 @@ from src.web.dependencies import (
 from src.web.schemas import (
     FormulaTaskStatusResponse,
     FormulaTaskSubmitResponse,
+    LatexStudioRecognizeResponse,
     OcrFileUploadResponse,
 )
 
@@ -47,8 +48,11 @@ router = APIRouter(tags=["formula_extraction"])
 # Shared task dictionary for formula extraction pipeline
 formula_tasks: Dict[str, Dict[str, Any]] = {}
 
-# Cached singleton pipeline instance
+# Cached singleton pipeline & MFR ONNX instances
 _FORMULA_PIPELINE: Optional[Any] = None
+_FORMULA_MFR_PREDICTOR: Optional[Any] = None
+_ALLOWED_LATEX_STUDIO_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_MAX_LATEX_STUDIO_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def get_formula_pipeline() -> Any:
@@ -58,6 +62,22 @@ def get_formula_pipeline() -> Any:
         from src.extraction.formula_pipeline import FormulaExtractionPipeline
         _FORMULA_PIPELINE = FormulaExtractionPipeline()
     return _FORMULA_PIPELINE
+
+
+def get_formula_mfr_predictor() -> Any:
+    """Returns singleton FormulaMfrOnnxPredictor, downloading from pinned manifest tag if missing."""
+    global _FORMULA_MFR_PREDICTOR
+    if _FORMULA_MFR_PREDICTOR is None:
+        from src.extraction.formula_mfr_onnx import FormulaMfrOnnxPredictor
+        from src.scripts.model_manager import MFR_MODEL_NAME, ensure_onnx_model_from_manifest
+
+        model_path = ensure_onnx_model_from_manifest(MFR_MODEL_NAME, PATHS.models_dir)
+        if model_path is None or not model_path.is_file():
+            raise FileNotFoundError(
+                f"找不到本機公式識別模型 {MFR_MODEL_NAME}，請確認網路連線或將檔案置於 {PATHS.models_dir}"
+            )
+        _FORMULA_MFR_PREDICTOR = FormulaMfrOnnxPredictor(model_path=model_path)
+    return _FORMULA_MFR_PREDICTOR
 
 
 def create_formula_zip_bundle(
@@ -595,3 +615,69 @@ async def download_formulas(task_id: str):
             raise HTTPException(status_code=404, detail="檔案不存在或已超過 24 小時保存期限由系統自動銷毀")
         return FileResponse(path, media_type="application/zip", filename=os.path.basename(path))
     raise HTTPException(status_code=404, detail="公式圖檔包不存在或任務未完成")
+
+
+@router.post("/api/latex_studio/recognize", response_model=LatexStudioRecognizeResponse)
+async def recognize_latex_studio_image(file: UploadFile = File(...)) -> LatexStudioRecognizeResponse:
+    """
+    Zero-token local ONNX formula recognition endpoint for LaTeX Studio.
+    Ingests a single cropped formula image directly into `pdf_extract_mfr.onnx`
+    under the global GPU concurrency semaphore without persisting user images to disk.
+    """
+    filename = file.filename or "formula.png"
+    ext = Path(filename).suffix.lower()
+    content_type = (file.content_type or "").lower()
+    if ext and ext not in _ALLOWED_LATEX_STUDIO_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="僅支援 PNG / JPG / WebP / GIF / BMP 格式的公式圖片",
+        )
+    if not ext and not content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="請上傳有效的圖片檔案")
+
+    chunks: List[bytes] = []
+    total_read = 0
+    while True:
+        chunk = await file.read(65536)
+        if not chunk:
+            break
+        total_read += len(chunk)
+        if total_read > _MAX_LATEX_STUDIO_IMAGE_BYTES:
+            raise HTTPException(status_code=413, detail="公式圖片大小不可超過 20 MB")
+        chunks.append(chunk)
+
+    raw_bytes = b"".join(chunks)
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="上傳的圖片內容為空")
+
+    from src.extraction.formula_exporter import latex_to_mathml
+
+    t0 = time.perf_counter()
+    try:
+        async with get_gpu_semaphore():
+            predictor = await asyncio.to_thread(get_formula_mfr_predictor)
+            latex_text = await asyncio.to_thread(predictor.predict, raw_bytes)
+            active_provider = getattr(predictor, "active_provider", "CPUExecutionProvider")
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"本機公式識別失敗: {exc}") from exc
+
+    if not latex_text:
+        raise HTTPException(
+            status_code=422,
+            detail="未偵測到有效公式筆畫，請確認圖片非全白/全黑或調整對比度後重試",
+        )
+
+    mathml_xml = latex_to_mathml(latex_text, display="block")
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    return LatexStudioRecognizeResponse(
+        status="success",
+        latex=latex_text,
+        mathml=mathml_xml,
+        engine="pdf_extract_mfr.onnx",
+        active_provider=active_provider,
+        elapsed_ms=elapsed_ms,
+    )

@@ -52,6 +52,7 @@ jobs:
               'frontend/package.json',
               'frontend/tsconfig.json',
               'config/fonts.json',
+              'config/models_manifest.json',
               'config/symbol_mapping.json',
           ]
           for f in files:
