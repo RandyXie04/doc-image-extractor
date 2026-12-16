@@ -33,7 +33,6 @@ from config import CFG, PATHS
 from src.proofreading.dictionary_store import (
     DEFAULT_UNIFIED_CATEGORY,
     FLAG_REVIEW_CATEGORY,
-    VARIANT_CHAR_CATEGORY,
     DictionaryStore,
     reset_dictionary_store_for_tests,
 )
@@ -184,6 +183,12 @@ def test_app_database_pragmas_and_ten_tables(tmp_path: Path) -> None:
             )
 
 
+def test_docx_proofreader_is_decoupled_from_punctuation_processor() -> None:
+    proofreader_src = (PATHS.root / "src" / "proofreading" / "docx_proofreader.py").read_text(encoding="utf-8")
+    assert "docx_punctuation_processor" not in proofreader_src
+    assert "src.utils.openxml_text" in proofreader_src
+
+
 def test_csv_encoding_cp950_utf8bom_and_idempotent_rescan(tmp_path: Path) -> None:
     db = AppDatabase(db_path=tmp_path / "app.db")
     seed_dir = tmp_path / "seed_csv"
@@ -195,7 +200,7 @@ def test_csv_encoding_cp950_utf8bom_and_idempotent_rescan(tmp_path: Path) -> Non
         "原詞,新詞,備註\r\n信息安全,資訊安全,台灣慣用語\r\n一樣詞,一樣詞,應略過\r\n".encode("cp950")
     )
 
-    # UTF-8-BOM CSV with unified dictionary category
+    # UTF-8-BOM CSV with unified dictionary category (shares normalized_key "資訊安全" with IT.csv)
     utf8_bom_csv = seed_dir / "統一用字表.csv"
     utf8_bom_csv.write_bytes(
         "\ufeff原詞,標準用字,備註\n信息安全,訊息安全,通用設定\n範仲淹,范仲淹,歷史人名\n".encode("utf-8")
@@ -204,7 +209,11 @@ def test_csv_encoding_cp950_utf8bom_and_idempotent_rescan(tmp_path: Path) -> Non
     store = DictionaryStore(db=db, seed_dir=seed_dir)
     report1 = store.ensure_seeded()
     assert set(report1.imported_categories) == {"IT", "統一用字表"}
-    assert report1.imported_terms == 3  # 1 in IT (identical skipped), 2 in 統一用字表
+    # IT imports "信息安全"; 統一用字表 imports "範仲淹" and intercepts "信息安全" as cross-category conflict
+    assert report1.imported_terms == 2
+    assert len(report1.conflicts) == 1
+    assert report1.conflicts[0].existing_category == "IT"
+    assert report1.conflicts[0].incoming_category == "統一用字表"
 
     cats = store.list_categories()
     assert cats[0].name == "統一用字表"
@@ -220,9 +229,10 @@ def test_csv_encoding_cp950_utf8bom_and_idempotent_rescan(tmp_path: Path) -> Non
     assert report2.imported_categories == ["Medical"]
     assert set(report2.skipped_categories) == {"IT", "統一用字表"}
     assert report2.imported_terms == 1
+    assert report2.conflicts == []
 
 
-def test_legacy_word_pairs_4_track_split(tmp_path: Path) -> None:
+def test_legacy_word_pairs_2_category_split(tmp_path: Path) -> None:
     db = AppDatabase(db_path=tmp_path / "app.db")
     seed_dir = tmp_path / "seed"
     seed_dir.mkdir()
@@ -231,13 +241,13 @@ def test_legacy_word_pairs_4_track_split(tmp_path: Path) -> None:
     sample_tsv.write_text(
         "\n".join([
             "歷\t歷",                     # Identical -> drop
-            "历史\t歷史",                 # Single-? No multi-char OpenCC redundant (still kept if multi or priority sorted)
-            "里\t裡",                     # Single char where OpenCC s2twp('里') == '里' -> Wait: s2twp('么') -> '麼', dedup!
             "么\t麼",                     # Single-char deduped by OpenCC s2twp('么') == '麼' -> skipped
-            "墻\t牆",                     # Single-char variant not auto-converted -> 社內異體字（單字）
+            "“\t「",                      # Non-Hanzi quote -> drop (handled by docx_punctuation_processor)
+            "１\t1",                      # Non-Hanzi fullwidth digit -> drop (handled at extraction)
+            "墻\t牆",                     # Hanzi single-char variant -> merged into 統一用字表
             "範仲淹\t范仲淹",             # Multi-char -> 統一用字表 replace
             "內耗\t▼內耗",                # ▼ + same -> 人工覆核提醒 flag_review
-            "衛生間\t▼洗手間",            # ▼ + different -> 統一用字表 replace_and_flag (no ▼ stored in target_term)
+            "衛生間\t▼洗手間",            # ▼ + different -> 人工覆核提醒 replace_and_flag (no ▼ stored)
         ]),
         encoding="utf-8",
     )
@@ -246,27 +256,43 @@ def test_legacy_word_pairs_4_track_split(tmp_path: Path) -> None:
     report = store.ensure_seeded()
     assert set(report.imported_categories) == {
         DEFAULT_UNIFIED_CATEGORY,
-        VARIANT_CHAR_CATEGORY,
         FLAG_REVIEW_CATEGORY,
     }
+    cats = store.list_categories()
+    assert all(c.is_default_checked is True for c in cats)
 
     _, terms = store.search_terms(limit=50)
     by_src: Dict[str, tuple[str, str, str]] = {
         t.source_term: (t.category_name, t.target_term, t.action_type) for t in terms
     }
     assert "歷" not in by_src
-    assert by_src["墻"] == (VARIANT_CHAR_CATEGORY, "牆", "replace")
+    assert "“" not in by_src
+    assert "１" not in by_src
+    assert by_src["墻"] == (DEFAULT_UNIFIED_CATEGORY, "牆", "replace")
     assert by_src["範仲淹"] == (DEFAULT_UNIFIED_CATEGORY, "范仲淹", "replace")
     assert by_src["內耗"] == (FLAG_REVIEW_CATEGORY, "內耗", "flag_review")
-    assert by_src["衛生間"] == (DEFAULT_UNIFIED_CATEGORY, "洗手間", "replace_and_flag")
+    assert by_src["衛生間"] == (FLAG_REVIEW_CATEGORY, "洗手間", "replace_and_flag")
 
-    # Verify real 7,607-row publisher seed file imports cleanly with zero IntegrityError if present
+    # Verify real 7,607-row publisher seed file imports into ONLY 2 categories with 0 cross-category duplicates
     repo_seed = PATHS.root / ".agents" / "P1~P5計畫書" / "word_pairs.txt"
     if repo_seed.exists():
         real_db = AppDatabase(db_path=tmp_path / "real_app.db")
         real_store = DictionaryStore(db=real_db, seed_dir=repo_seed.parent)
         real_report = real_store.import_legacy_word_pairs(repo_seed)
+        assert set(real_report.imported_categories) == {DEFAULT_UNIFIED_CATEGORY, FLAG_REVIEW_CATEGORY}
         assert real_report.imported_terms > 6000
+        with real_db.connection() as conn:
+            dup_count = conn.execute(
+                """
+                SELECT COUNT(*) FROM (
+                    SELECT normalized_key
+                    FROM glossary_terms
+                    GROUP BY normalized_key
+                    HAVING COUNT(DISTINCT category_id) > 1
+                )
+                """
+            ).fetchone()[0]
+        assert int(dup_count) == 0
 
 
 def test_cross_run_opencc_longest_match_and_lossless_openxml(tmp_path: Path) -> None:
@@ -398,15 +424,25 @@ def test_cross_run_opencc_longest_match_and_lossless_openxml(tmp_path: Path) -> 
     assert "请参考" in _extract_part_text(off_out, "word/document.xml")
 
 
-def test_conflict_resolution_write_flag_and_pagination(tmp_path: Path) -> None:
+def test_import_conflict_gate_write_flag_and_pagination(tmp_path: Path) -> None:
     db = AppDatabase(db_path=tmp_path / "app.db")
     seed_dir = tmp_path / "seed"
     seed_dir.mkdir()
     (seed_dir / "IT.csv").write_text("原詞,新詞\n資訊安全,資安A\n", encoding="utf-8-sig")
-    (seed_dir / "Medical.csv").write_text("原詞,新詞\n資訊安全,資安B\n內耗,▼內耗\n", encoding="utf-8-sig")
+    (seed_dir / "Medical.csv").write_text(
+        "原詞,新詞\n資訊安全,資安B\n臨床試驗,人體試驗\n內耗,▼內耗\n",
+        encoding="utf-8-sig",
+    )
 
     store = DictionaryStore(db=db, seed_dir=seed_dir)
-    store.ensure_seeded()
+    report = store.ensure_seeded()
+    assert len(report.conflicts) == 1
+    assert report.conflicts[0].normalized_key == "資訊安全"
+    assert report.conflicts[0].existing_category == "IT"
+    assert report.conflicts[0].existing_target == "資安A"
+    assert report.conflicts[0].incoming_category == "Medical"
+    assert report.conflicts[0].incoming_target == "資安B"
+
     cats = store.list_categories()
     it_id = next(c.id for c in cats if c.name == "IT")
     med_id = next(c.id for c in cats if c.name == "Medical")
@@ -415,12 +451,14 @@ def test_conflict_resolution_write_flag_and_pagination(tmp_path: Path) -> None:
 
     def build_many(doc: docx.Document) -> None:
         for i in range(65):
-            doc.add_paragraph(f"第{i}段探討資訊安全與內耗。")
+            doc.add_paragraph(f"第{i}段探討資訊安全、臨床試驗與內耗。")
 
     _build_rich_test_docx(src_docx, build_many)
     sessions_root = tmp_path / "sessions"
     rules = store.load_active_rules([it_id, med_id], opencc_enabled=True)
-    assert rules["資訊安全"].has_conflict is True
+    # Conflict blocked at import time -> active rules carry no runtime conflict!
+    assert rules["資訊安全"].has_conflict is False
+    assert rules["資訊安全"].target_term == "資安A"
 
     scan = scan_docx_to_session(
         src_docx,
@@ -437,16 +475,15 @@ def test_conflict_resolution_write_flag_and_pagination(tmp_path: Path) -> None:
     assert len(page2["items"]) == 15
     assert page2["has_more"] is False
 
-    # Resolve conflict to "資安B" and enable write_flag_marker=True
+    # Export with write_flag_marker=True verifies ▼ flag mutation & non-conflicting replacement
     exported = export_session_docx(
         scan["session_id"],
-        conflict_resolutions={"資訊安全": "資安B"},
         write_flag_marker=True,
         sessions_root=sessions_root,
     )
     body_text = _extract_part_text(Path(exported["output_path"]), "word/document.xml")
-    assert "探討資安B與▼內耗" in body_text
-    assert "資安A" not in body_text
+    assert "探討資安A、人體試驗與▼內耗" in body_text
+    assert "資安B" not in body_text
 
 
 def test_proofreading_api_endpoints_and_ocr_stem_handoff(tmp_path: Path, monkeypatch) -> None:
@@ -524,6 +561,17 @@ def test_proofreading_api_endpoints_and_ocr_stem_handoff(tmp_path: Path, monkeyp
         dl_path = tmp_path / "dl.docx"
         dl_path.write_bytes(dl_res.content)
         assert "歷史上的范仲淹" in _extract_part_text(dl_path, "word/document.xml")
+
+        # Verify rescan intercepts cross-category conflicts from new CSV imports
+        (seed_dir / "古籍.csv").write_text("原詞,新詞\n範仲淹,范仲淹別名\n太史公,司馬遷\n", encoding="utf-8-sig")
+        rescan_res = client.post("/api/proofreading/dictionaries/rescan")
+        assert rescan_res.status_code == 200
+        rescan_json = rescan_res.json()
+        assert rescan_json["imported_categories"] == ["古籍"]
+        assert rescan_json["imported_terms"] == 1
+        assert rescan_json["conflict_count"] == 1
+        assert rescan_json["conflicts"][0]["existing_category"] == "統一用字表"
+        assert rescan_json["conflicts"][0]["source_term"] == "範仲淹"
 
         # Expired / missing session returns HTTP 410 on occurrences & export
         expired_res = client.get("/api/proofreading/sessions/deadbeef12345678/occurrences?group_key=x")

@@ -33,6 +33,7 @@ from src.web.schemas import (
     ProofreadingCategoryItem,
     ProofreadingExportRequest,
     ProofreadingExportResponse,
+    ProofreadingImportConflictItem,
     ProofreadingOccurrencesPageResponse,
     ProofreadingRescanResponse,
     ProofreadingScanResponse,
@@ -96,6 +97,18 @@ async def rescan_proofreading_dictionaries() -> ProofreadingRescanResponse:
         skipped_categories=report.skipped_categories,
         imported_terms=report.imported_terms,
         skipped_rows=report.skipped_rows,
+        conflict_count=len(report.conflicts),
+        conflicts=[
+            ProofreadingImportConflictItem(
+                normalized_key=c.normalized_key,
+                source_term=c.source_term,
+                incoming_category=c.incoming_category,
+                incoming_target=c.incoming_target,
+                existing_category=c.existing_category,
+                existing_target=c.existing_target,
+            )
+            for c in report.conflicts[:100]
+        ],
     )
 
 

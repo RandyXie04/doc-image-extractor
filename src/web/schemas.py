@@ -377,6 +377,15 @@ class ProofreadingCategoriesResponse(StrictApiSchema):
     categories: List[ProofreadingCategoryItem] = Field(default_factory=list)
 
 
+class ProofreadingImportConflictItem(StrictApiSchema):
+    normalized_key: str
+    source_term: str
+    incoming_category: str
+    incoming_target: str
+    existing_category: str
+    existing_target: str
+
+
 class ProofreadingRescanResponse(StrictApiSchema):
     status: Literal["success"] = "success"
     source_mode: Literal["nas", "local_seed"] = "local_seed"
@@ -384,6 +393,8 @@ class ProofreadingRescanResponse(StrictApiSchema):
     skipped_categories: List[str] = Field(default_factory=list)
     imported_terms: int = Field(default=0, ge=0)
     skipped_rows: int = Field(default=0, ge=0)
+    conflict_count: int = Field(default=0, ge=0)
+    conflicts: List[ProofreadingImportConflictItem] = Field(default_factory=list)
 
 
 class ProofreadingTermItem(StrictApiSchema):

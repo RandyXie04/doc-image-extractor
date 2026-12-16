@@ -27,7 +27,7 @@ Before pushing a branch or opening a Pull Request, run **all four CI pillars** l
 2. **Typecheck**:
    - Python strict gate:
      ```bash
-     python -m pyright main.py src/web/app.py src/web/dependencies.py src/web/schemas.py src/web/routers/ocr_router.py src/web/routers/proofreading_router.py src/web/routers/system_router.py src/web/routers/tools_router.py src/utils/app_db.py src/proofreading src/extraction/contracts.py src/extraction/book_ast.py src/plugins src/scripts/generate_ts_contracts.py
+     python -m pyright main.py src/web/app.py src/web/dependencies.py src/web/schemas.py src/web/routers/ocr_router.py src/web/routers/proofreading_router.py src/web/routers/system_router.py src/web/routers/tools_router.py src/utils/app_db.py src/utils/openxml_text.py src/proofreading src/extraction/contracts.py src/extraction/book_ast.py src/plugins src/scripts/generate_ts_contracts.py
      ```
    - Also run `python -m pyright <modified_files>` on every Python file you added or changed to ensure zero new type errors.
    - Frontend (when Node.js is available or `frontend/` / `src/web/static/js/` is touched):

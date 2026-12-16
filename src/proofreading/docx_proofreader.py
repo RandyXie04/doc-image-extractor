@@ -27,14 +27,14 @@ from lxml import etree  # type: ignore[attr-defined]
 
 from config import PATHS
 from src.proofreading.dictionary_store import ActiveRule, get_opencc_s2twp
-from src.scripts.docx_punctuation_processor import (
-    _BARRIER,
-    _TextSegment,
-    _W,
-    _cleanup_run_if_empty,
-    _collect_paragraph_segments,
-    _safe_xml_parser,
-    _set_t_text,
+from src.utils.openxml_text import (
+    BARRIER as _BARRIER,
+    TextSegment as _TextSegment,
+    W as _W,
+    cleanup_run_if_empty as _cleanup_run_if_empty,
+    collect_paragraph_segments as _collect_paragraph_segments,
+    safe_xml_parser as _safe_xml_parser,
+    set_t_text as _set_t_text,
 )
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")

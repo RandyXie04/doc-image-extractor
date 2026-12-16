@@ -284,6 +284,15 @@ export interface ProofreadingCategoriesResponse {
   readonly categories?: ProofreadingCategoryItem[];
 }
 
+export interface ProofreadingImportConflictItem {
+  readonly normalized_key: string;
+  readonly source_term: string;
+  readonly incoming_category: string;
+  readonly incoming_target: string;
+  readonly existing_category: string;
+  readonly existing_target: string;
+}
+
 export interface ProofreadingRescanResponse {
   readonly status: "success";
   readonly source_mode: "nas" | "local_seed";
@@ -291,6 +300,8 @@ export interface ProofreadingRescanResponse {
   readonly skipped_categories?: string[];
   readonly imported_terms: number;
   readonly skipped_rows: number;
+  readonly conflict_count: number;
+  readonly conflicts?: ProofreadingImportConflictItem[];
 }
 
 export interface ProofreadingTermItem {

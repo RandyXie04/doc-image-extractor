@@ -40,6 +40,7 @@ export class DictionaryPanelController {
         this.rescanBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('prRescanBtn'));
         this.countEl = document.getElementById('prDictCount');
         this.resultsEl = document.getElementById('prDictResults');
+        this.conflictBoxEl = document.getElementById('prImportConflictBox');
 
         /** @type {number | null} */
         this._debounceTimer = null;
@@ -129,6 +130,25 @@ export class DictionaryPanelController {
         }
     }
 
+    /**
+     * @param {number} conflictCount
+     * @param {Array<any>} conflicts
+     */
+    _renderImportConflicts(conflictCount, conflicts) {
+        if (!this.conflictBoxEl) return;
+        if (!conflictCount || !Array.isArray(conflicts) || conflicts.length === 0) {
+            this.conflictBoxEl.hidden = true;
+            this.conflictBoxEl.innerHTML = '';
+            return;
+        }
+        const preview = conflicts.slice(0, 10).map((c) => (
+            `<li><code>${esc(c.source_term)}</code>（欲匯入「${esc(c.incoming_category)}」→ ${esc(c.incoming_target)}）與既有「${esc(c.existing_category)} → ${esc(c.existing_target)}」衝突，已略過匯入</li>`
+        )).join('');
+        const extra = conflictCount > 10 ? `<div class="pr-dict-note">僅顯示前 10 筆，共略過 ${conflictCount} 筆衝突詞條。</div>` : '';
+        this.conflictBoxEl.innerHTML = `<strong>偵測到 ${conflictCount} 筆跨字庫衝突（已自動攔截）：</strong><ul>${preview}</ul>${extra}`;
+        this.conflictBoxEl.hidden = false;
+    }
+
     async _handleRescan() {
         if (!this.rescanBtn) return;
         const original = this.rescanBtn.textContent || '掃描新分類種子';
@@ -136,15 +156,19 @@ export class DictionaryPanelController {
         this.rescanBtn.textContent = '掃描中…';
         try {
             const report = await rescanDictionaries();
+            this._renderImportConflicts(Number(report.conflict_count || 0), report.conflicts || []);
             if (this.onCategoriesChanged) {
                 await this.onCategoriesChanged();
             }
             await this.refreshSearch();
-            const msg = report.imported_categories && report.imported_categories.length > 0
+            const baseMsg = report.imported_categories && report.imported_categories.length > 0
                 ? `已匯入新分類：${report.imported_categories.join('、')}（共 ${report.imported_terms} 筆）`
                 : '無新增字庫分類，既有分類保持不變。';
+            const msg = report.conflict_count > 0
+                ? `${baseMsg}（另攔截 ${report.conflict_count} 筆跨字庫衝突）`
+                : baseMsg;
             if (window.toolbox && typeof window.toolbox.notify === 'function') {
-                window.toolbox.notify(msg, 'success');
+                window.toolbox.notify(msg, report.conflict_count > 0 ? 'warning' : 'success');
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);

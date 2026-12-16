@@ -2,8 +2,9 @@
 /**
  * Proofreading Review Pane (`src/web/static/js/proofreading/review_pane.js`)
  * =========================================================================
- * Renders aggregated term groups, conflict radio selectors, 50-item paginated
- * occurrence inspection via `<details>`, and triggers clean Word delivery.
+ * Renders matched glossary term stats, 3 status filter tabs (`需人工覆核 ▼` /
+ * `一般自動替換` / `全部`), 50-item paginated `<details>` inspection, and
+ * clean Word delivery.
  */
 
 import { exportDocument, fetchOccurrences } from './api_client.js';
@@ -11,7 +12,7 @@ import { exportDocument, fetchOccurrences } from './api_client.js';
 const ACTION_LABEL = {
     replace: '自動替換',
     flag_review: '人工覆核提醒',
-    replace_and_flag: '替換並附提醒',
+    replace_and_flag: '領域建議替換',
 };
 
 const PART_LABEL = {
@@ -50,6 +51,7 @@ export class ReviewPaneController {
         this.reviewSection = /** @type {HTMLElement | null} */ (document.getElementById('prReviewSection'));
         this.sessionFileBadge = document.getElementById('prSessionFileBadge');
         this.statsBar = document.getElementById('prStatsBar');
+        this.tabsEl = document.getElementById('prReviewTabs');
         this.filterInput = /** @type {HTMLInputElement | null} */ (document.getElementById('prReviewFilterInput'));
         this.selectAllBtn = document.getElementById('prSelectAllBtn');
         this.deselectAllBtn = document.getElementById('prDeselectAllBtn');
@@ -62,12 +64,12 @@ export class ReviewPaneController {
 
         /** @type {any | null} */
         this.scanData = null;
+        /** @type {'review' | 'replace' | 'all'} */
+        this.activeTab = 'review';
         /** @type {Set<string>} */
         this.excludedGroups = new Set();
         /** @type {Set<string>} */
         this.excludedOccurrences = new Set();
-        /** @type {Record<string, string>} */
-        this.conflictResolutions = {};
         /** @type {Map<string, { items: Array<any>, total: number, hasMore: boolean, loading: boolean }>} */
         this.occurrencePages = new Map();
 
@@ -111,22 +113,29 @@ export class ReviewPaneController {
         this.scanData = scanData;
         this.excludedGroups.clear();
         this.excludedOccurrences.clear();
-        this.conflictResolutions = {};
         this.occurrencePages.clear();
 
         if (this.filterInput) this.filterInput.value = '';
         if (this.saveMountEl) this.saveMountEl.innerHTML = '';
 
-        for (const g of scanData.groups || []) {
-            if (g.has_conflict && g.target_term) {
-                this.conflictResolutions[g.group_key] = g.target_term;
+        const groups = scanData.groups || [];
+        let reviewCount = 0;
+        for (const g of groups) {
+            if (g.action_type !== 'replace') {
+                reviewCount += 1;
+            }
+            if (g.action_type === 'replace_and_flag') {
+                // Opt-in per book domain so technical/domain terms are not force-rewritten
+                this.excludedGroups.add(g.group_key);
             }
         }
+        this.activeTab = reviewCount > 0 ? 'review' : 'replace';
 
         if (this.reviewSection) this.reviewSection.hidden = false;
         if (this.sessionFileBadge) this.sessionFileBadge.textContent = scanData.filename || 'document.docx';
 
         this._renderStats();
+        this._renderTabs();
         this.renderGroups();
         this._updateDeliverySummary();
     }
@@ -134,15 +143,44 @@ export class ReviewPaneController {
     _renderStats() {
         if (!this.statsBar || !this.scanData) return;
         const groups = this.scanData.groups || [];
-        const conflictCount = groups.filter((g) => g.has_conflict).length;
-        const flagCount = groups.filter((g) => g.action_type !== 'replace').length;
+        const reviewCount = groups.filter((g) => g.action_type !== 'replace').length;
+        const replaceCount = groups.length - reviewCount;
 
         this.statsBar.innerHTML = `
-            <span class="pr-stat-pill">OpenCC 轉換：<strong>${Number(this.scanData.opencc_changes || 0)}</strong> 處</span>
             <span class="pr-stat-pill">命中詞條：<strong>${Number(this.scanData.total_groups || 0)}</strong> 組（共 ${Number(this.scanData.total_occurrences || 0)} 處）</span>
-            <span class="pr-stat-pill">人工覆核詞條：<strong>${flagCount}</strong> 組</span>
-            <span class="pr-stat-pill">跨字庫衝突：<strong>${conflictCount}</strong> 組</span>
+            <span class="pr-stat-pill">一般自動替換：<strong>${replaceCount}</strong> 組</span>
+            <span class="pr-stat-pill">需人工覆核 ▼：<strong>${reviewCount}</strong> 組</span>
         `;
+    }
+
+    _renderTabs() {
+        if (!this.tabsEl || !this.scanData) return;
+        const groups = this.scanData.groups || [];
+        const reviewCount = groups.filter((g) => g.action_type !== 'replace').length;
+        const replaceCount = groups.length - reviewCount;
+
+        /** @type {Array<{ id: 'review' | 'replace' | 'all', label: string }>} */
+        const defs = [
+            { id: 'review', label: `需人工覆核 ▼ (${reviewCount})` },
+            { id: 'replace', label: `一般自動替換 (${replaceCount})` },
+            { id: 'all', label: `全部 (${groups.length})` },
+        ];
+
+        this.tabsEl.innerHTML = '';
+        defs.forEach((def) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pr-tab';
+            btn.setAttribute('role', 'tab');
+            btn.setAttribute('aria-selected', this.activeTab === def.id ? 'true' : 'false');
+            btn.textContent = def.label;
+            btn.addEventListener('click', () => {
+                this.activeTab = def.id;
+                this._renderTabs();
+                this.renderGroups();
+            });
+            this.tabsEl.appendChild(btn);
+        });
     }
 
     _updateDeliverySummary() {
@@ -163,13 +201,19 @@ export class ReviewPaneController {
         const allGroups = this.scanData.groups || [];
         const filterText = (this.filterInput ? this.filterInput.value : '').trim().toLowerCase();
 
+        const byTab = allGroups.filter((g) => {
+            if (this.activeTab === 'review') return g.action_type !== 'replace';
+            if (this.activeTab === 'replace') return g.action_type === 'replace';
+            return true;
+        });
+
         const filtered = filterText
-            ? allGroups.filter((g) =>
+            ? byTab.filter((g) =>
                 String(g.group_key).toLowerCase().includes(filterText)
                 || String(g.target_term).toLowerCase().includes(filterText)
                 || String(g.category_name).toLowerCase().includes(filterText)
             )
-            : allGroups;
+            : byTab;
 
         if (this.emptyStateEl) {
             this.emptyStateEl.hidden = allGroups.length > 0;
@@ -177,7 +221,7 @@ export class ReviewPaneController {
 
         if (filtered.length === 0) {
             this.groupListEl.innerHTML = allGroups.length > 0
-                ? '<div class="hint">無符合篩選關鍵字的命中詞條。</div>'
+                ? '<div class="hint">此分類頁籤或篩選關鍵字目前無符合的命中詞條。</div>'
                 : '';
             return;
         }
@@ -186,13 +230,9 @@ export class ReviewPaneController {
         filtered.forEach((group, idx) => {
             const card = document.createElement('article');
             const isExcluded = this.excludedGroups.has(group.group_key);
-            card.className = 'pr-group-card'
-                + (group.has_conflict ? ' is-conflict' : '')
-                + (isExcluded ? ' is-excluded' : '');
+            card.className = 'pr-group-card' + (isExcluded ? ' is-excluded' : '');
 
             const actionLabel = ACTION_LABEL[group.action_type] || group.action_type;
-            const currentTarget = this.conflictResolutions[group.group_key] || group.target_term;
-
             const head = document.createElement('div');
             head.className = 'pr-group-head';
 
@@ -220,7 +260,7 @@ export class ReviewPaneController {
             if (group.action_type === 'flag_review') {
                 textSpan.innerHTML = `${esc(group.source_display)} <span class="pr-term-arrow">(複核原詞)</span>`;
             } else {
-                textSpan.innerHTML = `${esc(group.source_display)} <span class="pr-term-arrow">→</span> <span class="pr-term-target">${esc(currentTarget)}</span>`;
+                textSpan.innerHTML = `${esc(group.source_display)} <span class="pr-term-arrow">→</span> <span class="pr-term-target">${esc(group.target_term)}</span>`;
             }
 
             labelEl.appendChild(chk);
@@ -231,54 +271,12 @@ export class ReviewPaneController {
             badges.innerHTML = `
                 <span class="pr-badge">${esc(group.category_name)}</span>
                 <span class="pr-badge ${group.action_type !== 'replace' ? 'pr-badge-flag' : ''}">${esc(actionLabel)}</span>
-                ${group.has_conflict ? '<span class="pr-badge pr-badge-conflict">跨字庫衝突</span>' : ''}
                 <span class="pr-badge pr-badge-count">${Number(group.count)} 處</span>
             `;
 
             head.appendChild(labelEl);
             head.appendChild(badges);
             card.appendChild(head);
-
-            if (group.has_conflict && Array.isArray(group.candidates) && group.candidates.length > 1) {
-                const conflictBox = document.createElement('div');
-                conflictBox.className = 'pr-conflict-box';
-                conflictBox.innerHTML = '<div class="pr-conflict-legend">請選擇此衝突詞條欲套用的目標用語：</div>';
-
-                const optsWrap = document.createElement('div');
-                optsWrap.className = 'pr-conflict-options';
-                const radioName = `pr-conflict-${idx}`;
-
-                group.candidates.forEach((cand, cIdx) => {
-                    const radioId = `pr-conflict-${idx}-${cIdx}`;
-                    const optLabel = document.createElement('label');
-                    optLabel.className = 'pr-conflict-option';
-                    optLabel.setAttribute('for', radioId);
-
-                    const radio = document.createElement('input');
-                    radio.type = 'radio';
-                    radio.name = radioName;
-                    radio.id = radioId;
-                    radio.value = cand.target_term;
-                    radio.checked = cand.target_term === currentTarget;
-                    radio.addEventListener('change', () => {
-                        if (radio.checked) {
-                            this.conflictResolutions[group.group_key] = cand.target_term;
-                            const targetSpan = labelEl.querySelector('.pr-term-target');
-                            if (targetSpan) targetSpan.textContent = cand.target_term;
-                        }
-                    });
-
-                    const desc = document.createElement('span');
-                    desc.textContent = `${cand.target_term}（${cand.category_name}）`;
-
-                    optLabel.appendChild(radio);
-                    optLabel.appendChild(desc);
-                    optsWrap.appendChild(optLabel);
-                });
-
-                conflictBox.appendChild(optsWrap);
-                card.appendChild(conflictBox);
-            }
 
             const details = document.createElement('details');
             details.className = 'pr-details';
@@ -415,7 +413,7 @@ export class ReviewPaneController {
                 session_id: this.scanData.session_id,
                 excluded_group_keys: Array.from(this.excludedGroups),
                 excluded_occurrence_ids: Array.from(this.excludedOccurrences),
-                conflict_resolutions: this.conflictResolutions,
+                conflict_resolutions: {},
                 write_flag_marker: Boolean(this.writeFlagToggle && this.writeFlagToggle.checked),
             });
 

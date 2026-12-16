@@ -4,17 +4,19 @@ Unified Proofreading Dictionary Store (`src/proofreading/dictionary_store.py`)
 =============================================================================
 Manages publisher glossaries inside `data/app.db` (`glossary_categories` and
 `glossary_terms`):
-- Auto-seeds `word_pairs.txt` (4-track `action_type` split) and `*.csv` files
-  from `PROOFREADING_NAS_DICT_DIR` or `data/dictionaries/seed_csv/`.
+- Auto-seeds `word_pairs.txt` into 2 default categories (`統一用字表` + `人工覆核提醒`),
+  merging single-char Hanzi variants into `統一用字表` and dropping non-Hanzi
+  single-char quotes / fullwidth digits already handled at extraction time.
+- Detects cross-category `normalized_key` collisions during CSV/seed import and
+  surfaces `ImportConflict` reports rather than silently accumulating runtime conflicts.
 - Handles `UTF-8-BOM`, `UTF-8`, and Windows Excel `Big5 / CP950` cleanly.
-- Normalizes lookup keys with cached `OpenCC('s2twp')` and prioritizes higher-value
-  replacements over OpenCC-redundant rows when normalization keys collide.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -29,15 +31,17 @@ from src.utils.app_db import AppDatabase, get_app_db
 ActionType = Literal["replace", "flag_review", "replace_and_flag"]
 
 DEFAULT_UNIFIED_CATEGORY = "統一用字表"
-VARIANT_CHAR_CATEGORY = "社內異體字（單字）"
 FLAG_REVIEW_CATEGORY = "人工覆核提醒"
 
 _CATEGORY_META_DEFAULTS: Dict[str, Tuple[int, int]] = {
     DEFAULT_UNIFIED_CATEGORY: (10, 1),
-    VARIANT_CHAR_CATEGORY: (20, 0),
-    FLAG_REVIEW_CATEGORY: (30, 0),
+    FLAG_REVIEW_CATEGORY: (30, 1),
 }
 _SPECIALIZED_CATEGORY_PRIORITY = 50
+
+_HANZI_CHAR_RE = re.compile(
+    r"[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\U00020000-\U0002ceaf]"
+)
 
 _HEADER_LEFT_TOKENS = frozenset({
     "原詞", "原词", "待修正", "待修正字詞", "待修正词",
@@ -145,6 +149,16 @@ class ActiveRule:
     candidates: Tuple[ConflictCandidate, ...]
 
 
+@dataclass(frozen=True)
+class ImportConflict:
+    normalized_key: str
+    source_term: str
+    incoming_category: str
+    incoming_target: str
+    existing_category: str
+    existing_target: str
+
+
 @dataclass
 class SeedImportReport:
     source_mode: str = "local_seed"
@@ -152,6 +166,7 @@ class SeedImportReport:
     skipped_categories: List[str] = field(default_factory=list)
     imported_terms: int = 0
     skipped_rows: int = 0
+    conflicts: List[ImportConflict] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -216,37 +231,28 @@ class DictionaryStore:
             if not clean_dst:
                 return None
             norm_key = normalize_term_key(src)
-            if src == clean_dst or norm_key == clean_dst:
-                cat = FLAG_REVIEW_CATEGORY if split_tracks else default_category
-                return _PreparedTermRow(
-                    category_name=cat,
-                    source_term=src,
-                    normalized_key=norm_key,
-                    target_term=clean_dst,
-                    action_type="flag_review",
-                    note=note_clean,
-                )
+            target_cat = FLAG_REVIEW_CATEGORY if split_tracks else default_category
+            action: ActionType = (
+                "flag_review"
+                if (src == clean_dst or norm_key == clean_dst)
+                else "replace_and_flag"
+            )
             return _PreparedTermRow(
-                category_name=default_category,
+                category_name=target_cat,
                 source_term=src,
                 normalized_key=norm_key,
                 target_term=clean_dst,
-                action_type="replace_and_flag",
+                action_type=action,
                 note=note_clean,
             )
 
         norm_key = normalize_term_key(src)
-        if split_tracks and len(src) == 1 and len(dst) == 1:
+        if len(src) == 1 and len(dst) == 1:
+            if not _HANZI_CHAR_RE.fullmatch(src):
+                # Drop curly quotes and fullwidth digits handled at extraction/punctuation stages
+                return None
             if norm_key == dst:
                 return None
-            return _PreparedTermRow(
-                category_name=VARIANT_CHAR_CATEGORY,
-                source_term=src,
-                normalized_key=norm_key,
-                target_term=dst,
-                action_type="replace",
-                note=note_clean,
-            )
 
         return _PreparedTermRow(
             category_name=default_category,
@@ -262,6 +268,48 @@ class DictionaryStore:
             rows = conn.execute("SELECT name FROM glossary_categories").fetchall()
             return {str(r["name"]) for r in rows}
 
+    def find_cross_category_conflicts(
+        self,
+        normalized_keys: Sequence[str],
+        *,
+        exclude_category_name: Optional[str] = None,
+    ) -> Dict[str, Tuple[str, str]]:
+        """
+        Check whether any `normalized_key` already exists in another category.
+        Returns `{normalized_key: (existing_category_name, existing_target_term)}`.
+        """
+        unique_keys = [k for k in dict.fromkeys(normalized_keys) if k]
+        if not unique_keys:
+            return {}
+
+        conflicts: Dict[str, Tuple[str, str]] = {}
+        chunk_size = 500
+        with self.db.connection() as conn:
+            for idx in range(0, len(unique_keys), chunk_size):
+                batch = unique_keys[idx : idx + chunk_size]
+                placeholders = ",".join("?" for _ in batch)
+                params: List[object] = list(batch)
+                exclude_sql = ""
+                if exclude_category_name:
+                    exclude_sql = " AND c.name != ?"
+                    params.append(exclude_category_name)
+
+                rows = conn.execute(
+                    f"""
+                    SELECT t.normalized_key, c.name AS category_name, t.target_term
+                    FROM glossary_terms t
+                    JOIN glossary_categories c ON c.id = t.category_id
+                    WHERE t.normalized_key IN ({placeholders}) {exclude_sql}
+                    ORDER BY c.priority DESC, t.id ASC
+                    """,
+                    params,
+                ).fetchall()
+                for r in rows:
+                    key = str(r["normalized_key"])
+                    if key not in conflicts:
+                        conflicts[key] = (str(r["category_name"]), str(r["target_term"]))
+        return conflicts
+
     def _insert_grouped_rows(
         self,
         grouped_rows: Dict[str, List[_PreparedTermRow]],
@@ -273,11 +321,44 @@ class DictionaryStore:
         report = SeedImportReport(source_mode=source_mode, skipped_rows=skipped_base)
         existing_cats = self._existing_category_names()
 
-        for cat_name, rows in grouped_rows.items():
+        # Import 人工覆核提醒 before 統一用字表 so ▼ review rules take precedence on overlaps
+        ordered_cat_names = sorted(
+            grouped_rows.keys(),
+            key=lambda name: (0 if name == FLAG_REVIEW_CATEGORY else (2 if name == DEFAULT_UNIFIED_CATEGORY else 1), name),
+        )
+
+        for cat_name in ordered_cat_names:
+            rows = grouped_rows[cat_name]
             if not rows:
                 continue
             if skip_if_exists and cat_name in existing_cats:
                 report.skipped_categories.append(cat_name)
+                continue
+
+            existing_conflicts = self.find_cross_category_conflicts(
+                [r.normalized_key for r in rows],
+                exclude_category_name=cat_name,
+            )
+            filtered_rows: List[_PreparedTermRow] = []
+            for r in rows:
+                conflict_hit = existing_conflicts.get(r.normalized_key)
+                if conflict_hit is not None:
+                    existing_cat, existing_target = conflict_hit
+                    report.conflicts.append(
+                        ImportConflict(
+                            normalized_key=r.normalized_key,
+                            source_term=r.source_term,
+                            incoming_category=cat_name,
+                            incoming_target=r.target_term,
+                            existing_category=existing_cat,
+                            existing_target=existing_target,
+                        )
+                    )
+                    report.skipped_rows += 1
+                    continue
+                filtered_rows.append(r)
+
+            if not filtered_rows:
                 continue
 
             priority, is_default = _CATEGORY_META_DEFAULTS.get(
@@ -289,7 +370,7 @@ class DictionaryStore:
             # Prioritize rows whose normalized_key differs from target_term so
             # OpenCC-redundant rows never shadow genuine dictionary overrides on collision.
             ordered_rows = sorted(
-                enumerate(rows),
+                enumerate(filtered_rows),
                 key=lambda item: (0 if item[1].normalized_key != item[1].target_term else 1, item[0]),
             )
 
@@ -344,7 +425,7 @@ class DictionaryStore:
         skip_if_categories_exist: bool = True,
         source_mode: str = "local_seed",
     ) -> SeedImportReport:
-        """Import legacy 7,607-row TSV (`word_pairs.txt`) using the 4-track smart split."""
+        """Import legacy 7,607-row TSV (`word_pairs.txt`) into 統一用字表 + 人工覆核提醒."""
         content = _read_text_with_fallback(file_path)
         grouped: Dict[str, List[_PreparedTermRow]] = {}
         skipped = 0
@@ -449,6 +530,7 @@ class DictionaryStore:
                 combined.skipped_categories.extend(sub.skipped_categories)
                 combined.imported_terms += sub.imported_terms
                 combined.skipped_rows += sub.skipped_rows
+                combined.conflicts.extend(sub.conflicts)
 
             for csv_path in sorted(seed_dir.glob("*.csv")):
                 sub = self.import_csv_file(
@@ -460,6 +542,7 @@ class DictionaryStore:
                 combined.skipped_categories.extend(sub.skipped_categories)
                 combined.imported_terms += sub.imported_terms
                 combined.skipped_rows += sub.skipped_rows
+                combined.conflicts.extend(sub.conflicts)
 
             return combined
 
@@ -480,12 +563,12 @@ class DictionaryStore:
                 LEFT JOIN glossary_terms t ON t.category_id = c.id
                 GROUP BY c.id
                 ORDER BY
-                    CASE WHEN c.name = ? THEN 0 ELSE 1 END,
+                    CASE WHEN c.name = ? THEN 0 WHEN c.name = ? THEN 1 ELSE 2 END,
                     c.is_default_checked DESC,
                     c.priority ASC,
                     c.name ASC
                 """,
-                (DEFAULT_UNIFIED_CATEGORY,),
+                (DEFAULT_UNIFIED_CATEGORY, FLAG_REVIEW_CATEGORY),
             ).fetchall()
 
         return [
@@ -586,7 +669,6 @@ class DictionaryStore:
         """
         Compile active longest-match lookup rules for selected categories.
         Higher category priority overrides lower priority (`統一用字表` = 10 < specialized = 50).
-        Equal top priority with differing outcomes emits `has_conflict=True`.
         """
         unique_cat_ids = [cid for cid in dict.fromkeys(str(c).strip() for c in category_ids) if cid]
         if not unique_cat_ids:
