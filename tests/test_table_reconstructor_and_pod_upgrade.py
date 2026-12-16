@@ -7,16 +7,13 @@ Covers:
 2. Top-of-page table header preservation (disabling heuristic header stripping by default)
 3. False-positive 1x2 drop-cap / decorative frame filtering
 4. Merged standalone & trailing section heading splitting ("1 临床资料", "...。 4 讨论")
-5. POD Studio Stage 1 Original PDF upload + Stage 2 in-place flattened table upgrade to Word Table Grid
 """
 
-import io
 from pathlib import Path
 from typing import Any
 import fitz
 import docx
 import pytest
-from fastapi.testclient import TestClient
 
 from src.extraction.table_reconstructor import (
     TextSpan2D,
@@ -30,11 +27,6 @@ from src.scripts.book_layout_extractor import (
     extract_book_vector_ast,
     _split_merged_heading_blocks,
 )
-from src.pod_studio.pod_service import (
-    compile_blueprint_from_seed,
-    propagate_and_validate_session,
-)
-from src.web.app import app, CFG, PATHS
 
 
 def _build_synthetic_table4_pdf(pdf_path: Path) -> Path:
@@ -246,97 +238,6 @@ class TestThreeLineTableAndHeadingFixes:
         line1_txt = "".join(s["text"] for l in split_result[1]["lines"] for s in l["spans"])
         assert line0_txt == "探討埋線刺絡法的臨床療效，現報道如下。"
         assert line1_txt == "1　臨床資料"
-
-    def test_pod_stage1_pdf_upload_and_stage2_inplace_table_upgrade(self, tmp_path):
-        """
-        Verifies POD Studio Stage 1 accepts both seed_file (.docx) and pdf_file (.pdf),
-        and Stage 2 upgrades flattened text tables after last_modified_idx into Word Table Grid
-        while splitting trailing merged headings.
-        """
-        pdf_path = _build_synthetic_table4_pdf(tmp_path / "source_book.pdf")
-
-        # Create a partially styled seed.docx where paragraphs 0..2 are human-styled,
-        # paragraph 3 has 【人工整稿截止】, and subsequent paragraphs contain flattened Table 4
-        seed_path = tmp_path / "seed_with_flattened_table4.docx"
-        doc = docx.Document()
-        p0 = doc.add_paragraph("第一章 強直性脊柱炎臨床研究", style="Heading 1")
-        p1 = doc.add_paragraph("1　臨床資料", style="Heading 2")
-        p2 = doc.add_paragraph("患者共86例，隨機分為兩組。【人工整稿截止】")
-
-        # Subsequent unedited paragraphs (index > 2) with flattened Table 4 and merged heading
-        doc.add_paragraph("表4　两组强直性脊柱炎患者治疗前后实验室指标比较（x±s）")
-        doc.add_paragraph("治疗前 28.56±13.97 19.72±10.22")
-        doc.add_paragraph("刺络埋线组 43 治疗后 12.63±4.99① 7.91±3.56①")
-        doc.add_paragraph("差值 15.93±12.68② 11.81±8.97②")
-        doc.add_paragraph("治疗前 26.80±11.42 18.89±9.88")
-        doc.add_paragraph("药物组 43 治疗后 11.24±4.40① 9.01±2.79①")
-        doc.add_paragraph("差值 15.56±10.17 9.88±8.96")
-        doc.add_paragraph("注：与本组治疗前比较，① P <0.05；与药物组比较，② P <0.05。")
-        doc.add_paragraph("埋线刺络组脱落2例，药物组脱落3例（疗效对比时剔除）。 4 　讨论")
-        doc.save(str(seed_path))
-
-        # Test Stage 1 API (/api/pod/2_compile_blueprint) with both seed_file and pdf_file
-        client = TestClient(app)
-        if CFG.auth_enabled and CFG.auth_password:
-            client.headers["X-API-Key"] = CFG.auth_password
-        with open(seed_path, "rb") as sf, open(pdf_path, "rb") as pf:
-            res = client.post(
-                "/api/pod/2_compile_blueprint",
-                files={
-                    "seed_file": ("seed.docx", sf, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-                    "pdf_file": ("source_book.pdf", pf, "application/pdf"),
-                },
-            )
-        assert res.status_code == 200
-        data = res.json()
-        assert data["status"] == "success"
-        assert data["has_source_pdf"] is True
-        assert data["detected_tables_count"] == 1
-        session_id = data["session_id"]
-
-        # Test Stage 2 API (/api/pod/3_propagate_and_validate)
-        res2 = client.post(
-            "/api/pod/3_propagate_and_validate",
-            data={"session_id": session_id, "engine_mode": "rule_first"},
-        )
-        assert res2.status_code == 200
-        data2 = res2.json()
-        assert data2["status"] == "success"
-
-        # Inspect generated Book_POD_Final.docx
-        final_docx_path = PATHS.output_dir / "pod_workspaces" / session_id / "Book_POD_Final.docx"
-        assert final_docx_path.exists()
-
-        from docx.oxml.ns import qn
-
-        final_doc = docx.Document(str(final_docx_path))
-        # 1. Must contain 1 upgraded Word table (7 rows x 5 cols) with Table Grid style and zero tblHeader (A10/Q5)
-        assert len(final_doc.tables) == 1
-        tbl = final_doc.tables[0]
-        assert len(tbl.rows) == 7
-        assert len(tbl.columns) == 5
-        assert all(
-            tr.find(qn("w:trPr")) is None or tr.find(qn("w:trPr")).find(qn("w:tblHeader")) is None
-            for tr in tbl._tbl.findall(qn("w:tr"))
-        )
-        header_cells = [c.text.strip() for c in tbl.rows[0].cells]
-        assert header_cells == ["组别", "例数", "时间", "ESR（mm/h）", "CRP（mg/L）"]
-        row1_cells = [c.text.strip() for c in tbl.rows[1].cells]
-        assert row1_cells[:3] == ["刺络埋线组", "43", "治疗前"]
-
-        # 2. Flattened table text lines must be removed from paragraphs, while caption and footnote remain
-        para_texts = [p.text.strip() for p in final_doc.paragraphs if p.text.strip()]
-        assert any(t.startswith("表4") for t in para_texts)
-        assert any(t.startswith("注：与本组治疗前比较") for t in para_texts)
-        assert not any(t.startswith("治疗前 28.56") for t in para_texts)
-        assert not any(t.startswith("刺络埋线组 43 治疗后") for t in para_texts)
-
-        # 3. Merged trailing heading "...。 4 　讨论" must be split into body + standalone Heading 2
-        assert "埋线刺络组脱落2例，药物组脱落3例（疗效对比时剔除）。" in para_texts
-        disc_paras = [p for p in final_doc.paragraphs if "4" in p.text and "讨论" in p.text]
-        assert len(disc_paras) == 1
-        assert disc_paras[0].text.strip() == "4 　讨论"
-        assert disc_paras[0].style is not None and disc_paras[0].style.name in ("Heading 2", "標題 2")
 
 
 def _draw_full_grid_table(page: Any, x_edges: list[float], y_edges: list[float], rows_data: list[list[str]]) -> None:

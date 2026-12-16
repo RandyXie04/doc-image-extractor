@@ -3,7 +3,7 @@
   "version": "2.0.0",
   "private": true,
   "type": "module",
-  "description": "Type-safe TypeScript frontend contracts & state machine for PDF Book Layout & POD Studio",
+  "description": "Type-safe TypeScript frontend contracts & state machine for PDF Book Layout",
   "scripts": {
     "codegen": "python ../src/scripts/generate_ts_contracts.py",
     "codegen:check": "python ../src/scripts/generate_ts_contracts.py --check",

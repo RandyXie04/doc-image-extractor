@@ -4,7 +4,7 @@ Automated Verification Suite for Wave 2 (Phase 2 / P1) Architecture & UX Fixes
 ==============================================================================
 Tests:
 - Wave 2.1 (AUD-01, AUD-09): FigureLayoutContract alignment & strict layout record validation
-- Wave 2.2 (AUD-06, AUD-15): POD GPU semaphore concurrency lock & formula ZIP output isolation
+- Wave 2.2 (AUD-15): Formula ZIP output isolation
 - Wave 2.3 (AUD-12, AUD-13, AUD-22, AUD-23): Cross-workbench UX closure & cancellation endpoint
 """
 
@@ -18,10 +18,8 @@ from unittest.mock import MagicMock, patch
 import fitz
 from PIL import Image
 
-from config import PATHS
 from src.extraction.contracts import validate_layout_records
 from src.scripts.book_layout_extractor import _parse_pdf_layout_flow
-from src.web.dependencies import get_gpu_semaphore
 
 
 class TestWave2ArchitectureFixes(unittest.TestCase):
@@ -135,59 +133,6 @@ class TestWave2ArchitectureFixes(unittest.TestCase):
         expected_stem = f"formulas_{file_path.stem}_{task_id[:8]}.zip"
         self.assertTrue(task_data["zip_file"].endswith(expected_stem), f"Expected isolated zip, got {task_data['zip_file']}")
         self.assertTrue(Path(task_data["zip_file"]).exists())
-
-
-class TestWave2GpuSemaphoreProtection(unittest.IsolatedAsyncioTestCase):
-    async def test_wave2_2_gpu_semaphore_protection(self):
-        """AUD-06: Ensure GPU semaphore is acquired during VLM continuation in POD router."""
-        import uuid
-        from types import SimpleNamespace
-        from src.web.routers.pod_router import pod_3_propagate_and_validate
-
-        sem = get_gpu_semaphore()
-        self.assertFalse(sem.locked())
-
-        session_id = f"test_sem_{uuid.uuid4().hex[:8]}"
-        session_dir = PATHS.output_dir / "pod_workspaces" / session_id
-        session_dir.mkdir(parents=True, exist_ok=True)
-        observed_locked: list[bool] = []
-
-        def fake_propagate(**kwargs):
-            observed_locked.append(sem.locked())
-            out_docx = session_dir / "out.docx"
-            out_docx.write_bytes(b"dummy")
-            report = SimpleNamespace(
-                status="GREEN",
-                is_valid=True,
-                total_sections=1,
-                passed_sections=1,
-                failed_sections=0,
-                green_count=1,
-                yellow_count=0,
-                red_count=0,
-                violations=[],
-                to_dict=lambda: {"status": "GREEN", "is_valid": True, "violations": []},
-            )
-            return out_docx, report, None
-
-        try:
-            with patch("src.web.routers.pod_router.propagate_and_validate_session", side_effect=fake_propagate):
-                res = await pod_3_propagate_and_validate(
-                    session_id=session_id,
-                    engine_mode="rule_first",
-                    template_file=None,
-                    blueprint_json=None,
-                    model=None,
-                    max_continuation_sections=None,
-                    manual_boundary_anchor=None,
-                    manual_boundary_idx=None,
-                )
-            self.assertEqual(res.status, "success")
-            self.assertTrue(res.is_valid)
-            self.assertEqual(observed_locked, [True])
-            self.assertFalse(sem.locked())
-        finally:
-            shutil.rmtree(session_dir, ignore_errors=True)
 
 
 if __name__ == "__main__":

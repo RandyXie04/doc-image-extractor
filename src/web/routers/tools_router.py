@@ -29,7 +29,6 @@ from src.web.dependencies import (
     is_local_dev_request,
     save_upload_file_safely,
 )
-from src.web.routers.pod_router import check_pod_deliverable_gate
 from src.web.schemas import ExtractImagesResponse
 
 router = APIRouter(tags=["tools"])
@@ -153,7 +152,6 @@ async def native_save_file(request: Request):
     source_full = (PATHS.root / source_rel_path).resolve()
     if not source_full.is_relative_to(PATHS.root.resolve()):
         raise HTTPException(status_code=404, detail="來源成果檔案不存在或存取受限")
-    check_pod_deliverable_gate(source_full)
     if not source_full.exists():
         raise HTTPException(status_code=404, detail="來源成果檔案不存在或存取受限")
 
@@ -213,8 +211,6 @@ async def open_file_folder(request: Request):
         full_path = (PATHS.root / raw_path).resolve()
         if not full_path.is_relative_to(PATHS.root.resolve()):
             raise HTTPException(status_code=404, detail="目標檔案存取受限")
-
-    check_pod_deliverable_gate(full_path)
 
     if not is_local_dev_request(request):
         return {"status": "fallback", "message": "遠端連線無法開啟伺服器資料夾，請改用瀏覽器下載。"}

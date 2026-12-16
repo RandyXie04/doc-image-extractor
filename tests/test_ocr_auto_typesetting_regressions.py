@@ -52,8 +52,6 @@ from src.extraction.table_reconstructor import (
     split_trailing_table_notes,
 )
 from src.founder_tools.core.toc_parser import parse_toc_entries_from_text
-from src.pod_studio.docx_writer import DocxSerializer
-from src.pod_studio.section_ast import ParagraphUnit, SectionUnit
 from src.scripts.book_layout_extractor import (
     _clean_control_chars,
     _detect_regex_heading_level,
@@ -313,26 +311,6 @@ def test_a3_side_by_side_figures_and_multicolumn_captions(tmp_path: Path):
         f"前段。\n![]({img1.as_posix()}){{width=46%}} ![]({img2.as_posix()}){{width=46%}}\n後段。"
     )
     assert f"![]({img1.as_posix()}){{width=46%}} ![]({img2.as_posix()}){{width=46%}}" in isolated
-
-    # DocxSerializer renders both inline images inside ONE paragraph with 5.8 * 0.46 inches width
-    sec = SectionUnit(
-        section_id="sec_fig",
-        title="組圖測試",
-        level=1,
-        paragraphs=[
-            ParagraphUnit(
-                para_id="p_figs",
-                raw_text=f"![]({img1.name}){{width=46%}} ![]({img2.name}){{width=46%}}",
-                page_num=1,
-            )
-        ],
-    )
-    pod_docx = tmp_path / "pod_multi_img.docx"
-    DocxSerializer.render_sections_to_docx([sec], pod_docx, base_dir=tmp_path)
-    pod_doc = docx.Document(str(pod_docx))
-    drawing_paras = [p for p in pod_doc.paragraphs if p._p.findall(f".//{qn('w:drawing')}")]
-    assert len(drawing_paras) == 1
-    assert len(drawing_paras[0]._p.findall(f".//{qn('w:drawing')}")) == 2
 
 
 # ---------------------------------------------------------------------------

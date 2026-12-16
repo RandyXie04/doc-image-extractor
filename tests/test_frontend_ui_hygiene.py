@@ -6,8 +6,7 @@ Verifies:
 1. Zero residual Emoji characters across all static HTML and JS files.
 2. Critical DOM IDs and upload format/anchor constraints are preserved.
 3. Removed step descriptions, redundant hints, and `.page-lead` elements stay absent.
-4. `pod_studio.html` dropzone keyboard accessibility and native `<details>` audit items.
-5. `output.js` masks host directory paths and displays basenames only.
+4. `output.js` masks host directory paths and displays basenames only.
 """
 
 from __future__ import annotations
@@ -71,25 +70,6 @@ class TestFrontendUIHygiene(unittest.TestCase):
             "請先於左側",
             "頻率与",
             'class="empty-subtitle"',
-        ):
-            self.assertNotIn(forbidden, html)
-
-    def test_pod_studio_accessibility_and_clean_markup(self) -> None:
-        html = (STATIC_DIR / "pod_studio.html").read_text(encoding="utf-8")
-
-        self.assertIn('id="seedDropZone" role="button" tabindex="0"', html)
-        self.assertIn('id="pdfDropZone" role="button" tabindex="0"', html)
-        self.assertIn("seedDropZone.onkeydown", html)
-        self.assertIn("pdfDropZone.onkeydown", html)
-        self.assertIn('<details class="audit-item"', html)
-        self.assertIn('<summary class="audit-item-summary">', html)
-        self.assertIn("【人工整稿截止】", html)
-        self.assertIn("${toolbox.DOWNLOAD_ICON || ''}下載初稿 Word", html)
-
-        for forbidden in (
-            "比對人工修整章節並推導排版藍圖",
-            "樣式外推與 CJK 骨架守恆驗收",
-            "✓ <strong>審計合格",
         ):
             self.assertNotIn(forbidden, html)
 

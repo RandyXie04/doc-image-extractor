@@ -1442,12 +1442,6 @@
                             <button type="button" class="btn btn-secondary btn-sm" id="saveMdBtn">${toolbox.DOWNLOAD_ICON || ''}另存 Markdown</button>
                         </li>
                     </ul>
-                    <div class="notice-box">
-                        <div>
-                            <strong>銜接 POD 整稿工作區（人工預審與樣式擴散）</strong>
-                        </div>
-                        <button type="button" class="btn btn-primary btn-sm" id="handoffPodBtn">接續 POD 整稿 &rarr;</button>
-                    </div>
                     <div id="savedLocationInfo" class="saved-info" style="display:none; padding: 10px 14px; background: var(--f2-color-surface-secondary); border-top: 1px solid var(--f2-color-border-subtle); border-radius: 0 0 8px 8px; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 0.82rem; color: var(--f2-color-text-secondary);"></div>
                 </div>
             `;
@@ -1471,29 +1465,6 @@
             });
 
             document.getElementById('openOutlineModalBtn').onclick = () => openOutlineEditor(stem);
-
-            const handoffBtn = document.getElementById('handoffPodBtn');
-            if (handoffBtn) {
-                handoffBtn.onclick = async () => {
-                    handoffBtn.disabled = true;
-                    handoffBtn.textContent = '正在建立 POD 工作區…';
-                    try {
-                        const fd = new FormData();
-                        fd.append('filename_stem', stem);
-                        if (typeof currentFileId !== 'undefined' && currentFileId) {
-                            fd.append('file_id', currentFileId);
-                        }
-                        const resp = await fetch('/api/pod/handoff_from_ocr', { method: 'POST', body: fd });
-                        const resData = await resp.json();
-                        if (!resp.ok) throw new Error(resData.detail || '建立 POD 工作區失敗');
-                        window.location.href = `/pod_studio.html?session_id=${encodeURIComponent(resData.session_id)}&stem=${encodeURIComponent(stem)}&from_ocr=1`;
-                    } catch (err) {
-                        toolbox.notify('銜接 POD 整稿失敗: ' + err.message, 'error');
-                        handoffBtn.disabled = false;
-                        handoffBtn.textContent = '接續 POD 整稿 →';
-                    }
-                };
-            }
         }
 
         // ══════════════════════════════════════════════════════

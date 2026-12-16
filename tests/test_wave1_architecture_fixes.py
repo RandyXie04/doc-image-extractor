@@ -4,20 +4,17 @@ Wave 1 (Phase 1 / P0) Architecture Evolution Regression Tests
 =============================================================
 Verifies all four Wave 1 workstreams:
 - Wave 1.1: Native save file bridge, open_file_folder payload compatibility, Founder repair download, and LAN guard.
-- Wave 1.2: Unified PDF upload path & POD handoff (`file_id` / `raw_pdf_path` resolution).
 - Wave 1.3: Removal of book-specific hardcoded regexes, duplicate postprocess flag, and Gemini model alias normalization.
 - Wave 1.4: Task cancellation process termination, SSE partial-update completeness, and wildcard leak prevention.
 """
 
 from __future__ import annotations
 
-import shutil
 import uuid
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import docx
-import pytest
 from fastapi.testclient import TestClient
 
 from config import PATHS, CFG
@@ -30,7 +27,6 @@ from src.utils.task_queue import (
     get_event_broadcaster,
 )
 from src.web.app import app
-from src.web.routers.ocr_router import ocr_progress_dict
 
 
 auth_headers = {"X-API-Key": CFG.auth_password} if CFG.auth_enabled else {}
@@ -118,56 +114,6 @@ class TestWave1FileDeliveryAndFounderDownload:
             object.__setattr__(PATHS, "root", orig_root)
             if repaired_file.exists():
                 repaired_file.unlink()
-
-
-class TestWave1PodHandoffPdfResolution:
-    """Wave 1.2: Unified PDF upload path & POD handoff resolution (AUD-03)."""
-
-    def test_pod_handoff_resolves_uuid_uploaded_pdf(self):
-        stem = f"wave1_book_{uuid.uuid4().hex[:8]}"
-        uuid_pdf_name = f"{uuid.uuid4().hex}.pdf"
-        PATHS.input_dir.mkdir(parents=True, exist_ok=True)
-        PATHS.output_dir.mkdir(parents=True, exist_ok=True)
-
-        uuid_pdf_path = PATHS.input_dir / uuid_pdf_name
-        seed_docx_path = PATHS.output_dir / f"{stem}.docx"
-
-        uuid_pdf_path.write_bytes(b"%PDF-1.4\n%Wave1 test PDF\n%%EOF")
-        doc = docx.Document()
-        doc.add_paragraph("第一章 測試段落")
-        doc.save(str(seed_docx_path))
-
-        ocr_progress_dict[stem] = {
-            "task_id": str(uuid.uuid4()),
-            "progress": 100,
-            "message": "轉檔完成！",
-            "status": "completed",
-            "raw_pdf_path": str(uuid_pdf_path),
-            "file_id": uuid_pdf_name,
-        }
-
-        session_dir = None
-        try:
-            resp = client.post(
-                "/api/pod/handoff_from_ocr",
-                data={"filename_stem": stem, "file_id": uuid_pdf_name},
-            )
-            assert resp.status_code == 200
-            payload = resp.json()
-            assert payload["status"] == "success"
-            assert payload["pdf_name"] == "source_book.pdf"
-
-            session_dir = PATHS.output_dir / "pod_workspaces" / payload["session_id"]
-            assert (session_dir / "Book_seed.docx").exists()
-            assert (session_dir / "source_book.pdf").exists()
-        finally:
-            ocr_progress_dict.pop(stem, None)
-            if uuid_pdf_path.exists():
-                uuid_pdf_path.unlink()
-            if seed_docx_path.exists():
-                seed_docx_path.unlink()
-            if session_dir and session_dir.exists():
-                shutil.rmtree(session_dir, ignore_errors=True)
 
 
 class TestWave1DecouplingAndModelNormalization:

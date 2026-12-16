@@ -33,7 +33,7 @@ except ImportError:
         return value
 
 if TYPE_CHECKING:
-    from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
+    from src.extraction.book_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
 
 try:
     from src.founder_tools.core.toc_parser import (
@@ -5662,10 +5662,10 @@ def extract_book_vector_ast(
 
 if not TYPE_CHECKING:
     try:
-        from src.pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
+        from src.extraction.book_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
     except ImportError:
         try:
-            from pod_studio.section_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
+            from extraction.book_ast import BookAST, SectionAdapter, SectionUnit, ParagraphUnit
         except ImportError:
             BookAST = Any
             SectionAdapter = Any

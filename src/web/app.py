@@ -45,7 +45,6 @@ from src.web.routers.ocr_router import (
     ocr_progress_dict,
     router as ocr_router,
 )
-from src.web.routers.pod_router import router as pod_router
 from src.web.routers.system_router import router as system_router
 from src.web.routers.tools_router import (
     extracted_image_tasks,
@@ -66,7 +65,7 @@ process_pdf = process_pdf_sync
 def run_full_cleanup() -> dict:
     """
     全系統 24 小時無日誌與過期檔案安全清理器 (Full 24-Hour Janitor)
-    - 安全銷毀超期 (>24h) 之 03_output (含 pod_workspaces、backup_originals)、01_input、database_text、scratch、Temp
+    - 安全銷毀超期 (>24h) 之 03_output (含 backup_originals)、01_input、database_text、scratch、Temp
     - 保護正在執行之活躍任務檔案 (active_paths)，避免 Windows WinError 32 異常
     - 同步清除 SQLite task_records 與 In-Memory 狀態字典中超時紀錄
     - 嚴格遵守無日誌架構 (Zero-Log)：若非必要除錯，銷毀殘留日誌
@@ -95,7 +94,6 @@ def run_full_cleanup() -> dict:
 
     target_dirs = [
         PATHS.output_dir,
-        PATHS.output_dir / "pod_workspaces",
         PATHS.input_dir,
         PATHS.data_dir / "database_text",
         PATHS.scratch_dir,
@@ -395,6 +393,5 @@ async def read_page(page: str):
 # Mount Modular Sub-Routers
 app.include_router(ocr_router)
 app.include_router(formula_router)
-app.include_router(pod_router)
 app.include_router(tools_router)
 app.include_router(system_router)

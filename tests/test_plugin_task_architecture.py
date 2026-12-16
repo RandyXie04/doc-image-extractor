@@ -98,8 +98,7 @@ def test_03_registry_singleton_and_builtins():
     assert ocr.spec.category == "core_typesetting"
 
     pod = registry1.get("pod_studio")
-    assert pod is not None
-    assert pod.spec.name == "POD 整稿"
+    assert pod is None
 
     proofreading = registry1.get("proofreading")
     assert proofreading is not None
@@ -165,7 +164,7 @@ def test_05_system_plugins_api_endpoint(client):
     assert data["total"] > 0
     ids = [p["id"] for p in data["plugins"]]
     assert "ocr_pipeline" in ids
-    assert "pod_studio" in ids
+    assert "pod_studio" not in ids
     assert "founder_repair" in ids
     assert "extract_images" in ids
     assert "formula_extraction" in ids
@@ -182,7 +181,7 @@ def test_05_system_plugins_api_endpoint(client):
     res_core = client.get("/api/system/plugins?category=core_typesetting")
     assert res_core.status_code == 200
     core_items = res_core.json()["plugins"]
-    assert len(core_items) >= 2
+    assert len(core_items) >= 1
     for item in core_items:
         assert item["category"] == "core_typesetting"
 

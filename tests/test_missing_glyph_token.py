@@ -16,7 +16,6 @@ Covers:
 - _clean_hallucinations strips MISSING_GLYPH_TOKEN before repeat/diversity check.
 - _CITATION_MARKER_RE ignores leading 【缺字】 while still matching genuine citations.
 - generate_rare_char_review_report populates all standard keys without KeyError.
-- ExemplarLearner & PodValidator/PODIntegrityValidator isolate 【缺字】 properly.
 """
 
 from __future__ import annotations
@@ -25,17 +24,11 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-import docx
 import pytest
 import torch
 import torch.nn as nn
 
 from src.extraction.contracts import MISSING_GLYPH_TOKEN, RARE_CHAR_CONF_THRESHOLD
-from src.pod_studio.blueprint_schema import BookBlueprint
-from src.pod_studio.cjk_validator import PODIntegrityValidator
-from src.pod_studio.exemplar_learner import EXCLUDED_BADGES, ExemplarLearner
-from src.pod_studio.pod_validator import PodValidator
-from src.pod_studio.section_ast import ParagraphUnit, SectionUnit
 from src.scripts.dictionary_post_processor import postprocess_dictionary_markdown
 from src.scripts.ocr_rare_char_corrector import generate_rare_char_review_report
 from src.scripts.process_ocr import (
@@ -261,39 +254,3 @@ def test_generate_rare_char_review_report_populates_all_keys(tmp_path: Path):
         assert required_key in finding
     assert finding["unicode"] == f"U+{ord('喎'):04X}"
     assert finding["masked_as"] == MISSING_GLYPH_TOKEN
-
-
-def test_exemplar_learner_and_pod_validator_isolate_missing_glyph(tmp_path: Path):
-    """ExemplarLearner never learns 【缺字】 as a mandatory badge; PodValidator emits non-blocking WARNING."""
-    assert "缺字" in EXCLUDED_BADGES
-
-    raw_docx = tmp_path / "raw.docx"
-    gold_docx = tmp_path / "gold.docx"
-    d_raw = docx.Document()
-    d_raw.add_paragraph("【缺字】患者出現皮膚紅斑。")
-    d_raw.add_paragraph("【缺字】第二段保持缺字標記。")
-    d_raw.save(str(raw_docx))
-
-    d_gold = docx.Document()
-    d_gold.add_paragraph("【缺字】患者出現皮膚紅斑。")
-    d_gold.add_paragraph("【缺字】第二段保持缺字標記。")
-    d_gold.save(str(gold_docx))
-
-    bp = ExemplarLearner.learn_from_docx_pair(raw_docx, gold_docx)
-    assert "缺字" not in bp.mandatory_section_badges
-    assert all(r.inject_prefix_badge != MISSING_GLYPH_TOKEN for r in bp.style_rules)
-
-    sec = SectionUnit(
-        section_id="sec_001",
-        title="第一章",
-        level=1,
-        raw_content="此處有【缺字】待補。",
-        paragraphs=[ParagraphUnit(para_id="p0", raw_text="此處有【缺字】待補。", page_num=1)],
-    )
-    skel = PODIntegrityValidator().extract_skeleton(sec.raw_content)
-    assert "\uE000" in skel
-
-    report = PodValidator(BookBlueprint(book_name="GlyphCheck", template_styles_used=["Normal"])).validate_all([sec])
-    assert report.is_valid is True
-    assert report.yellow_count == 1
-    assert any(v.check_type == "missing_glyph" and v.severity == "WARNING" for v in report.violations)
