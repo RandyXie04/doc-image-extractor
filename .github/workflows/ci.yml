@@ -89,8 +89,11 @@ jobs:
             src/web/dependencies.py \
             src/web/schemas.py \
             src/web/routers/ocr_router.py \
+            src/web/routers/proofreading_router.py \
             src/web/routers/system_router.py \
             src/web/routers/tools_router.py \
+            src/utils/app_db.py \
+            src/proofreading \
             src/extraction/contracts.py \
             src/extraction/book_ast.py \
             src/plugins \

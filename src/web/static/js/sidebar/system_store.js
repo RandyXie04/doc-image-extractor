@@ -56,6 +56,7 @@ const FALLBACK_DOCS = [
 /** @type {PluginSpec[]} */
 const FALLBACK_PLUGINS = [
     { id: 'ocr_pipeline', name: '全自動整稿', category: 'core_typesetting', description: '', icon: 'doc', entry_url: '/static/ocr_pipeline.html', is_enabled: true, order: 10 },
+    { id: 'proofreading', name: '校對工作台', category: 'core_proofreading', description: '', icon: 'check', entry_url: '/static/proofreading.html', is_enabled: true, order: 30 },
     { id: 'founder_repair', name: '方正修復', category: 'auxiliary_task', description: '', icon: 'wrench', entry_url: '/static/founder_repair.html', is_enabled: true, order: 10 },
     { id: 'extract_images', name: '圖片提取', category: 'auxiliary_task', description: '', icon: 'image', entry_url: '/static/extract_images.html', is_enabled: true, order: 20 },
     { id: 'formula_extraction', name: '公式提取', category: 'auxiliary_task', description: '', icon: 'formula', entry_url: '/static/formula.html', is_enabled: true, order: 30 },

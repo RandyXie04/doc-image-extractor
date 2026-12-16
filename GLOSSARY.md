@@ -17,8 +17,8 @@ Single source of truth for `doc-image-extractor` ubiquitous domain language, act
 | **數學公式萃取與 LaTeX 公式工坊** | `src/web/routers/formula_router.py`, `src/extraction/formula_pipeline.py`, `src/extraction/formula_detector.py`, `src/extraction/formula_cropper.py`, `src/extraction/formula_recognizer.py`, `src/extraction/formula_mfr_onnx.py`, `src/extraction/formula_exporter.py`, `src/web/static/formula.html`, `src/web/static/latex_studio.html` | YOLOv8 ONNX (`pdf_extract_mfd.onnx`) + MFR ONNX + MathML 雙向轉換 |
 | **圖片無損提取與桌面交付** | `src/web/routers/tools_router.py`, `src/scripts/extract_images.py`, `src/scripts/pdf_image_extractor.py`, `src/scripts/native_dialog.py`, `src/web/static/extract_images.html` | OpenXML / PDF XObject 無損取圖、Alpha 白底化、本機另存與區網下載雙模 |
 | **方正字型修復** | `src/founder_tools/fix_founder_fonts.py`, `src/founder_tools/core/ai_kaiti_classifier.py`, `src/founder_tools/core/run_slicer.py`, `src/founder_tools/core/footnote_matcher.py`, `src/web/static/founder_repair.html` | 修復方正 BDC 編碼與亂碼、雙向腳注匹配 |
-| **離線校對工作台（規劃中 P1~P3）** | `src/proofreading/`（待建）, `src/web/routers/proofreading_router.py`（待建）, `src/plugins/registry.py` (`id="proofreading"`), `.agents/P1~P5計畫書/` | OpenCC `s2twp` + 7,607 條字表 4 軌分流 (`action_type`) + `\uFFFC` 無損替換 / Word 追蹤修訂 |
-| **任務佇列與統一 SQLite 底座** | `src/utils/task_queue.py`, `src/utils/file_guard.py`, `data/task_queue.db` → `data/app.db`（規劃整併） | WAL 模式、SSE 事件廣播 (`TaskEventBroadcaster`)、雙層上傳防禦 |
+| **離線校對工作台（P1 已啟用；P2~P3 規劃中）** | `src/proofreading/dictionary_store.py`, `src/proofreading/docx_proofreader.py`, `src/web/routers/proofreading_router.py`, `src/plugins/registry.py` (`id="proofreading"`), `src/web/static/proofreading.html`, `.agents/P1~P5計畫書/` | OpenCC `s2twp` + 7,607 條字表 4 軌分流 (`action_type`) + `\uFFFC` 無損替換 / 右至左匯出 |
+| **任務佇列與統一 SQLite 底座** | `src/utils/app_db.py` (`data/app.db`, Stage 2 啟用字庫表), `src/utils/task_queue.py` (`data/task_queue.db` 待整併), `src/utils/file_guard.py` | WAL 模式、`busy_timeout=5000`、SSE 事件廣播 (`TaskEventBroadcaster`)、雙層上傳防禦 |
 | **外掛註冊、系統遙測與型別契約** | `src/plugins/base.py`, `src/plugins/registry.py`, `src/web/routers/system_router.py`, `src/web/schemas.py`, `src/extraction/contracts.py`, `src/scripts/generate_ts_contracts.py`, `frontend/src/types/contracts.ts` | `StrictApiSchema` / `StrictContractModel` (`extra="forbid"`)、Pydantic → TS 自動生成 |
 
 ---
@@ -61,16 +61,16 @@ In `src/scripts/process_ocr.py` and `src/scripts/ocr_rare_char_corrector.py`, no
 
 `src/scripts/pdf_font_analyzer.py` and `src/utils/docx_style_profiles.py` inspect PDF font metrics and `.docx` paragraph/character profiles; `config/fonts.json` acts as read-only default fallback while per-file mappings live under `PATHS.scratch_dir/font_mappings/`. Post-Pandoc OpenXML enforcement (`src/scripts/md_to_docx.py`) enforces the template `(styleId, name)` whitelist, assigns character `styleId`s via `<w:rStyle>`, coalesces continuation tables, and strips `<w:tblHeader/>` unless `--repeat-table-header` is enabled.
 
-### Offline Proofreading Workbench & Unified Dictionary (`core_proofreading` — 規劃中 P1~P3)
+### Offline Proofreading Workbench & Unified Dictionary (`core_proofreading` — P1 Active; P2~P3 Planned)
 
-100% offline deterministic proofreading subsystem (registered under `id="proofreading"` in `src/plugins/registry.py`, detailed in `.agents/P1~P5計畫書/`):
-- **Two-Stage OpenXML Proofreader**: Stage 1 optionally runs OpenCC `s2twp` across `<w:r>/<w:t>` runs protected by `\uFFFC` hard barriers; Stage 2 scans longest-match-first against社內字庫 (`glossary_terms`) with right-to-left replacement (and optional Word native `<w:del>`/`<w:ins>` track changes in P2).
-- **4-Track Legacy Word-Pair Import (`word_pairs.txt`)**: Splits legacy 7,607-row TSV pairs via `action_type` (`replace` for 5,765 multi-char rules, deduplicated single-char variants, `flag_review` for 634 `▼`-flagged review alerts, `replace_and_flag` for 38 dual-flagged replacements, skipping identical no-op rows).
-- **One-Way NAS CSV Backup**: Local SQLite remains primary write source; updates asynchronously export `UTF-8-BOM` `.csv` backups to NAS without blocking on file locks (`WinError 32`).
+100% offline deterministic proofreading subsystem (`src/proofreading/`, `src/web/routers/proofreading_router.py`, `id="proofreading"` in `src/plugins/registry.py`):
+- **Two-Stage OpenXML Proofreader (`src/proofreading/docx_proofreader.py`)**: Stage 1 optionally runs OpenCC `s2twp` across `<w:r>/<w:t>` runs protected by `\uFFFC` hard barriers; Stage 2 scans longest-match-first against社內字庫 (`glossary_terms`) with 50-item lazy pagination and Stage 3 right-to-left clean `.docx` export (Word native `<w:del>`/`<w:ins>` track changes deferred to P2).
+- **4-Track Legacy Word-Pair Import (`src/proofreading/dictionary_store.py`)**: Splits legacy 7,607-row TSV pairs via `action_type` (`replace` for multi-char rules, deduplicated single-char variants into `社內異體字（單字）`, `flag_review` into `人工覆核提醒`, `replace_and_flag` with `▼` marker option, skipping identical no-op rows).
+- **One-Way NAS CSV Backup**: Local SQLite remains primary write source; updates asynchronously export `UTF-8-BOM` `.csv` backups to NAS without blocking on file locks (`WinError 32`) (deferred to P3).
 
-### Unified Local SQLite Architecture (`data/app.db` — 規劃整併)
+### Unified Local SQLite Architecture (`data/app.db` — Stage 2 Core)
 
-Single-file embedded SQLite (`PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`) serving <= 10 offline-LAN users. Unifies task tracking & artifact paths (`tasks`, `task_artifacts`), multi-user auth & templates (`users`, `auth_sessions`, `auth_invite_keys`, `docx_templates`, `font_mapping_profiles`), proofreading glossaries (`glossary_categories`, `glossary_terms`), and numerical telemetry (`operation_logs`), while storing large binaries on disk under 24-hour ephemeral lifecycle (`run_full_cleanup()` in `src/web/app.py`, `purge_expired_files` in `src/utils/file_guard.py`) and shielding `data/` databases from cleanup.
+Single-file embedded SQLite (`src/utils/app_db.py`: `PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`) serving <= 10 offline-LAN users. Pre-creates all 10 schema tables (`glossary_categories`/`glossary_terms` active in Stage 2; `tasks`/`task_artifacts` in Stage 3; auth/templates/logs in Stage 4), while protecting `data/app.db` and `data/dictionaries/` from 24-hour ephemeral cleanup (`run_full_cleanup()` in `src/web/app.py`, `PROTECTED_DATA_NAMES` in `src/scripts/startup_maintenance.py`).
 
 ### Concurrency, Security & Contracts
 

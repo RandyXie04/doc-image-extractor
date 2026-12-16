@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>校對工作台 | 書籍轉檔與文檔數位化工具箱</title>
+    <script>(function(){const u=new URLSearchParams(window.location.search).get('theme');const t=(u==='dark'||u==='light')?u:(localStorage.getItem('app-theme')||'light');document.documentElement.setAttribute('data-theme',t);})();</script>
+    <link rel="stylesheet" href="/static/sidebar.css">
+    <link rel="stylesheet" href="/static/toolbox.css">
+    <link rel="stylesheet" href="/static/css/proofreading.css">
+</head>
+
+<body>
+    <div class="container">
+        <header class="page-head">
+            <a class="back-link" href="/">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="15 18 9 12 15 6"></polyline>
+                </svg>
+                <span>返回工具箱首頁</span>
+            </a>
+            <h1>校對工作台</h1>
+        </header>
+
+        <div class="pr-workbench">
+            <!-- Left Column: Upload / Scan Controls + Review List + Clean Word Delivery -->
+            <section class="pr-main-col" aria-label="書稿校對流程">
+                <div class="pr-panel">
+                    <div id="prOcrSourceBanner" class="pr-banner" role="status" hidden>
+                        <span>已由「全自動整稿」載入成果：<strong id="prOcrStemLabel"></strong></span>
+                        <button type="button" class="btn btn-secondary btn-sm" id="prClearOcrSourceBtn">改為自行上傳</button>
+                    </div>
+
+                    <div id="prDropZone" class="dropzone" tabindex="0" role="button" aria-label="點擊或拖曳上傳 Word 檔案 (.docx)">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                            <polyline points="14 2 14 8 20 8"></polyline>
+                            <path d="M12 18v-6"></path>
+                            <path d="M9 15l3-3 3 3"></path>
+                        </svg>
+                        <p class="dropzone-title">點擊或拖曳上傳 Word 檔案</p>
+                        <p class="dropzone-sub">支援 .docx（保留數學公式、圖片、表格與註腳樣式）</p>
+                        <input type="file" id="prFileInput" accept=".docx">
+                        <div id="prSelectedFileChip" class="pr-file-pill" hidden>
+                            <span id="prSelectedFileName"></span>
+                        </div>
+                    </div>
+
+                    <fieldset class="pr-fieldset">
+                        <legend>階段一：簡繁轉換選項</legend>
+                        <label class="pr-switch-row" for="prOpenccToggle">
+                            <input type="checkbox" id="prOpenccToggle" checked>
+                            <span>
+                                <strong>執行 OpenCC 簡轉繁</strong>
+                                <span class="hint" style="display: block;">啟用後先進行台灣正體慣用語無損轉換（繁體原稿請取消勾選）。</span>
+                            </span>
+                        </label>
+                    </fieldset>
+
+                    <fieldset class="pr-fieldset">
+                        <legend>階段二：套用社內字庫分類</legend>
+                        <div id="prCategoryList" class="pr-category-grid" aria-live="polite">
+                            <span class="hint">讀取字庫分類中…</span>
+                        </div>
+                    </fieldset>
+
+                    <div class="pr-scan-actions">
+                        <button type="button" class="btn btn-primary" id="prScanBtn">開始掃描預覽</button>
+                        <span id="prScanStatus" class="pr-status-text" role="status" aria-live="polite"></span>
+                    </div>
+                </div>
+
+                <section id="prReviewSection" class="pr-panel pr-review-section" aria-labelledby="prReviewHeading" hidden>
+                    <div class="pr-panel-head">
+                        <h2 id="prReviewHeading" class="pr-panel-title">校對掃描與互動審核清單</h2>
+                        <span id="prSessionFileBadge" class="pr-badge"></span>
+                    </div>
+
+                    <div id="prStatsBar" class="pr-stats-bar"></div>
+
+                    <div class="pr-toolbar">
+                        <div class="pr-toolbar-group" style="flex: 1 1 220px;">
+                            <label for="prReviewFilterInput" class="visually-hidden" style="position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;">篩選命中詞條</label>
+                            <input type="search" id="prReviewFilterInput" class="pr-search-input" placeholder="篩選掃描命中詞條或替換詞…" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        </div>
+                        <div class="pr-toolbar-group">
+                            <button type="button" class="btn btn-secondary btn-sm" id="prSelectAllBtn">全部接受</button>
+                            <button type="button" class="btn btn-secondary btn-sm" id="prDeselectAllBtn">全部取消</button>
+                        </div>
+                    </div>
+
+                    <label class="pr-switch-row" for="prWriteFlagToggle" style="margin-bottom: 0.75rem;">
+                        <input type="checkbox" id="prWriteFlagToggle">
+                        <span>
+                            <strong>在 Word 中寫入「▼」提醒記號</strong>
+                            <span class="hint" style="display: block;">預設僅於網頁提醒人工覆核、不改動 Word 原文；勾選後才會將「▼」標記寫入匯出檔案。</span>
+                        </span>
+                    </label>
+
+                    <div id="prReviewEmptyState" class="pr-empty-state hint" hidden>
+                        未命中任何待修正或覆核詞條。您仍可直接點擊下方按鈕下載轉換後的 Word 檔案。
+                    </div>
+
+                    <div id="prGroupList" class="pr-group-list"></div>
+
+                    <div class="pr-delivery-bar">
+                        <span id="prDeliverySummary" class="pr-status-text">準備匯出乾淨版 Word</span>
+                        <button type="button" class="btn btn-primary" id="prExportBtn">下載校對後 Word</button>
+                        <div id="prSaveMount" class="pr-save-mount"></div>
+                    </div>
+                </section>
+            </section>
+
+            <!-- Right Column: Read-Only Cross-Category Dictionary Search -->
+            <aside class="pr-panel pr-dict-panel" aria-labelledby="prDictHeading">
+                <div class="pr-panel-head">
+                    <h2 id="prDictHeading" class="pr-panel-title">社內字庫即時檢視（唯讀）</h2>
+                    <button type="button" class="btn btn-secondary btn-sm" id="prRescanBtn">掃描新分類種子</button>
+                </div>
+
+                <search>
+                    <form id="prDictSearchForm" class="pr-dict-controls">
+                        <div>
+                            <label for="prDictSearch" class="field-label" style="display:block; margin-bottom:0.35rem;">搜尋詞條（跨全部分類）</label>
+                            <input type="search" id="prDictSearch" name="q" class="pr-search-input" placeholder="輸入待檢詞、標準用字或備註…" autocorrect="off" autocapitalize="none" spellcheck="false">
+                        </div>
+                        <div>
+                            <label for="prDictCategoryFilter" class="field-label" style="display:block; margin-bottom:0.35rem;">篩選分類</label>
+                            <select id="prDictCategoryFilter" name="category_id">
+                                <option value="">全部分類</option>
+                            </select>
+                        </div>
+                    </form>
+                </search>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.65rem;">
+                    <span id="prDictCount" class="hint" role="status" aria-live="polite">載入字庫中…</span>
+                </div>
+
+                <ul id="prDictResults" class="pr-dict-results"></ul>
+
+                <!-- Reserved container for P3 Online Dictionary CRUD -->
+                <div id="prDictManageSlot" class="pr-slot" hidden></div>
+            </aside>
+        </div>
+    </div>
+
+    <script src="/static/js/viewport_manager.js"></script>
+    <script src="/static/sidebar.js"></script>
+    <script src="/static/js/output.js"></script>
+    <script type="module" src="/static/js/proofreading/index.js"></script>
+</body>
+
+</html>

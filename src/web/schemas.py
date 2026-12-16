@@ -355,3 +355,126 @@ class SystemBootstrapResponse(StrictApiSchema):
     app_mode: AppModeResponse
     plugins: List[TaskPluginSpecItem]
     docs: List[DocCatalogueItem]
+
+
+# ---------------------------------------------------------------------------
+# Stage 2 / P1: Offline Proofreading Workbench (`proofreading.html`)
+# ---------------------------------------------------------------------------
+
+class ProofreadingCategoryItem(StrictApiSchema):
+    id: str
+    name: str
+    priority: int = 10
+    is_default_checked: bool = False
+    term_count: int = Field(default=0, ge=0)
+    nas_sync_status: Literal["synced", "pending", "failed"] = "synced"
+    last_exported_at: Optional[str] = None
+
+
+class ProofreadingCategoriesResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    source_mode: Literal["nas", "local_seed"] = "local_seed"
+    categories: List[ProofreadingCategoryItem] = Field(default_factory=list)
+
+
+class ProofreadingRescanResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    source_mode: Literal["nas", "local_seed"] = "local_seed"
+    imported_categories: List[str] = Field(default_factory=list)
+    skipped_categories: List[str] = Field(default_factory=list)
+    imported_terms: int = Field(default=0, ge=0)
+    skipped_rows: int = Field(default=0, ge=0)
+
+
+class ProofreadingTermItem(StrictApiSchema):
+    id: int
+    category_id: str
+    category_name: str
+    source_term: str
+    normalized_key: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+    updated_at: str = ""
+
+
+class ProofreadingTermSearchResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    total: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1)
+    offset: int = Field(default=0, ge=0)
+    items: List[ProofreadingTermItem] = Field(default_factory=list)
+
+
+class ProofreadingConflictCandidate(StrictApiSchema):
+    category_id: str
+    category_name: str
+    priority: int
+    source_term: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    note: str = ""
+
+
+class ProofreadingOccurrenceItem(StrictApiSchema):
+    coord_id: str
+    part: str
+    para_idx: int = Field(default=0, ge=0)
+    start: int = Field(default=0, ge=0)
+    end: int = Field(default=0, ge=0)
+    matched_text: str
+    context_before: str = ""
+    context_after: str = ""
+
+
+class ProofreadingTermGroupItem(StrictApiSchema):
+    group_key: str
+    source_display: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    category_id: str
+    category_name: str
+    count: int = Field(default=0, ge=0)
+    has_conflict: bool = False
+    candidates: List[ProofreadingConflictCandidate] = Field(default_factory=list)
+
+
+class ProofreadingScanResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    filename: str
+    opencc_enabled: bool = True
+    opencc_changes: int = Field(default=0, ge=0)
+    total_groups: int = Field(default=0, ge=0)
+    total_occurrences: int = Field(default=0, ge=0)
+    groups: List[ProofreadingTermGroupItem] = Field(default_factory=list)
+
+
+class ProofreadingOccurrencesPageResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    group_key: str
+    total: int = Field(default=0, ge=0)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1)
+    has_more: bool = False
+    items: List[ProofreadingOccurrenceItem] = Field(default_factory=list)
+
+
+class ProofreadingExportRequest(StrictApiSchema):
+    session_id: str
+    excluded_group_keys: List[str] = Field(default_factory=list)
+    excluded_occurrence_ids: List[str] = Field(default_factory=list)
+    conflict_resolutions: Dict[str, str] = Field(default_factory=dict)
+    write_flag_marker: bool = False
+
+
+class ProofreadingExportResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    filename: str
+    source_path: str
+    download_url: str
+    applied_count: int = Field(default=0, ge=0)
+    flagged_count: int = Field(default=0, ge=0)

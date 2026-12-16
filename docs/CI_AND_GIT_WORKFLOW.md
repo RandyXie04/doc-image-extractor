@@ -46,7 +46,7 @@ python -c "import json, pathlib; [json.loads(pathlib.Path(f).read_text(encoding=
 ### Pillar 2 — Typecheck
 ```powershell
 # Python strict typecheck gate (contracts, API routers, plugins, entrypoints)
-python -m pyright main.py src/web/app.py src/web/dependencies.py src/web/schemas.py src/web/routers/ocr_router.py src/web/routers/system_router.py src/web/routers/tools_router.py src/extraction/contracts.py src/extraction/book_ast.py src/plugins src/scripts/generate_ts_contracts.py
+python -m pyright main.py src/web/app.py src/web/dependencies.py src/web/schemas.py src/web/routers/ocr_router.py src/web/routers/proofreading_router.py src/web/routers/system_router.py src/web/routers/tools_router.py src/utils/app_db.py src/proofreading src/extraction/contracts.py src/extraction/book_ast.py src/plugins src/scripts/generate_ts_contracts.py
 
 # Also typecheck any modified Python files
 python -m pyright <your_modified_files>

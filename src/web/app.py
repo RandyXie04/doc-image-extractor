@@ -3,7 +3,7 @@
 Main FastAPI Web Application (`src/web/app.py`)
 ================================================
 Central entrypoint assembling middleware, authentication, zero-log ephemeral lifecycle janitor,
-and decoupled sub-routers (OCR, Formula, POD Studio, Tools, System).
+and decoupled sub-routers (OCR, Formula, Proofreading, Tools, System).
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ from src.web.routers.ocr_router import (
     ocr_progress_dict,
     router as ocr_router,
 )
+from src.web.routers.proofreading_router import router as proofreading_router
 from src.web.routers.system_router import router as system_router
 from src.web.routers.tools_router import (
     extracted_image_tasks,
@@ -146,6 +147,20 @@ cleanup_old_files = run_full_cleanup
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     PATHS.ensure_all()
+
+    try:
+        from src.proofreading.dictionary_store import get_dictionary_store
+        from src.utils.app_db import get_app_db
+
+        get_app_db()
+        seed_report = get_dictionary_store().ensure_seeded()
+        if seed_report.imported_categories:
+            print(
+                f"[AppDB] 已匯入字庫分類 {len(seed_report.imported_categories)} 個"
+                f"（共 {seed_report.imported_terms} 筆詞條，來源：{seed_report.source_mode}）"
+            )
+    except Exception as e:
+        print(f"[Startup Warning] AppDatabase initialization failed: {e}")
 
     try:
         import threading
@@ -393,5 +408,6 @@ async def read_page(page: str):
 # Mount Modular Sub-Routers
 app.include_router(ocr_router)
 app.include_router(formula_router)
+app.include_router(proofreading_router)
 app.include_router(tools_router)
 app.include_router(system_router)

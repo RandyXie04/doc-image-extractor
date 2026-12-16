@@ -35,9 +35,13 @@ class _Paths:
     # // Dynamic Path Configurations
     temp_base:      Path = _TEMP_BASE
     data_dir:       Path = _PROJECT_ROOT / "data"
+    app_db_path:    Path = _PROJECT_ROOT / "data" / "app.db"
+    dictionaries_dir: Path = _PROJECT_ROOT / "data" / "dictionaries"
+    seed_dictionaries_dir: Path = _PROJECT_ROOT / "data" / "dictionaries" / "seed_csv"
     scratch_dir:    Path = _PROJECT_ROOT / "scratch"
     config_dir:     Path = _PROJECT_ROOT / "config"
     output_dir:     Path = _PROJECT_ROOT / "data" / "03_output"
+    proofread_sessions_dir: Path = _PROJECT_ROOT / "data" / "03_output" / "proofread_sessions"
     logs_dir:       Path = _PROJECT_ROOT / "logs"
 
     @property
@@ -208,6 +212,7 @@ class _Config:
     auth_username:        str   = field(default_factory=lambda: os.getenv("AUTH_USERNAME", "admin"))
     auth_password:        str   = field(default_factory=lambda: os.getenv("AUTH_PASSWORD", ""))
     allowed_origins:      list  = field(default_factory=lambda: [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "").split(",") if x.strip()])
+    proofreading_nas_dict_dir: str = field(default_factory=lambda: os.getenv("PROOFREADING_NAS_DICT_DIR", "").strip())
     
     def get_hardware_profile(self) -> dict:
         import json

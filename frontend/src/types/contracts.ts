@@ -268,6 +268,125 @@ export interface TaskPluginListResponse {
   readonly plugins: TaskPluginSpecItem[];
 }
 
+export interface ProofreadingCategoryItem {
+  readonly id: string;
+  readonly name: string;
+  readonly priority: number;
+  readonly is_default_checked: boolean;
+  readonly term_count: number;
+  readonly nas_sync_status: "synced" | "pending" | "failed";
+  readonly last_exported_at: string | null;
+}
+
+export interface ProofreadingCategoriesResponse {
+  readonly status: "success";
+  readonly source_mode: "nas" | "local_seed";
+  readonly categories?: ProofreadingCategoryItem[];
+}
+
+export interface ProofreadingRescanResponse {
+  readonly status: "success";
+  readonly source_mode: "nas" | "local_seed";
+  readonly imported_categories?: string[];
+  readonly skipped_categories?: string[];
+  readonly imported_terms: number;
+  readonly skipped_rows: number;
+}
+
+export interface ProofreadingTermItem {
+  readonly id: number;
+  readonly category_id: string;
+  readonly category_name: string;
+  readonly source_term: string;
+  readonly normalized_key: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+  readonly note: string;
+  readonly updated_by_label: string;
+  readonly updated_at: string;
+}
+
+export interface ProofreadingTermSearchResponse {
+  readonly status: "success";
+  readonly total: number;
+  readonly limit: number;
+  readonly offset: number;
+  readonly items?: ProofreadingTermItem[];
+}
+
+export interface ProofreadingConflictCandidate {
+  readonly category_id: string;
+  readonly category_name: string;
+  readonly priority: number;
+  readonly source_term: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+  readonly note: string;
+}
+
+export interface ProofreadingOccurrenceItem {
+  readonly coord_id: string;
+  readonly part: string;
+  readonly para_idx: number;
+  readonly start: number;
+  readonly end: number;
+  readonly matched_text: string;
+  readonly context_before: string;
+  readonly context_after: string;
+}
+
+export interface ProofreadingTermGroupItem {
+  readonly group_key: string;
+  readonly source_display: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+  readonly category_id: string;
+  readonly category_name: string;
+  readonly count: number;
+  readonly has_conflict: boolean;
+  readonly candidates?: ProofreadingConflictCandidate[];
+}
+
+export interface ProofreadingScanResponse {
+  readonly status: "success";
+  readonly session_id: string;
+  readonly filename: string;
+  readonly opencc_enabled: boolean;
+  readonly opencc_changes: number;
+  readonly total_groups: number;
+  readonly total_occurrences: number;
+  readonly groups?: ProofreadingTermGroupItem[];
+}
+
+export interface ProofreadingOccurrencesPageResponse {
+  readonly status: "success";
+  readonly session_id: string;
+  readonly group_key: string;
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly has_more: boolean;
+  readonly items?: ProofreadingOccurrenceItem[];
+}
+
+export interface ProofreadingExportRequest {
+  readonly session_id: string;
+  readonly excluded_group_keys?: string[];
+  readonly excluded_occurrence_ids?: string[];
+  readonly conflict_resolutions?: Record<string, string>;
+  readonly write_flag_marker: boolean;
+}
+
+export interface ProofreadingExportResponse {
+  readonly status: "success";
+  readonly session_id: string;
+  readonly filename: string;
+  readonly source_path: string;
+  readonly download_url: string;
+  readonly applied_count: number;
+  readonly flagged_count: number;
+}
+
 export interface ParagraphLayoutContract {
   readonly type: "paragraph" | "caption" | "table_caption";
   readonly page_num: number;

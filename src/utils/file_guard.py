@@ -26,6 +26,10 @@ DEFAULT_PROTECTED_NAMES: FrozenSet[str] = frozenset({
     "template.docx",
     "crash_history.txt",
     "server_last_crash.txt",
+    "app.db",
+    "app.db-wal",
+    "app.db-shm",
+    "glossary.db",
 })
 
 

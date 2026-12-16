@@ -102,16 +102,17 @@ def test_03_registry_singleton_and_builtins():
 
     proofreading = registry1.get("proofreading")
     assert proofreading is not None
+    assert proofreading.spec.name == "校對工作台"
     assert proofreading.spec.category == "core_proofreading"
-    assert proofreading.spec.is_enabled is False  # anchor for future pipeline
+    assert proofreading.spec.is_enabled is True
 
     founder = registry1.get("founder_repair")
     assert founder is not None
     assert founder.spec.category == "auxiliary_task"
 
-    # Enabled-only list does not include proofreading
+    # Enabled-only list includes proofreading and ocr_pipeline
     enabled_specs = registry1.list_specs(only_enabled=True)
-    assert not any(s.id == "proofreading" for s in enabled_specs)
+    assert any(s.id == "proofreading" for s in enabled_specs)
     assert any(s.id == "ocr_pipeline" for s in enabled_specs)
 
     # All specs include proofreading
@@ -169,7 +170,7 @@ def test_05_system_plugins_api_endpoint(client):
     assert "extract_images" in ids
     assert "formula_extraction" in ids
     assert "latex_studio" in ids
-    assert "proofreading" not in ids  # disabled by default
+    assert "proofreading" in ids
 
     # 2. Include disabled
     res_all = client.get("/api/system/plugins?include_disabled=true")
