@@ -478,7 +478,7 @@ class ProofreadingExportRequest(StrictApiSchema):
     excluded_group_keys: List[str] = Field(default_factory=list)
     excluded_occurrence_ids: List[str] = Field(default_factory=list)
     conflict_resolutions: Dict[str, str] = Field(default_factory=dict)
-    write_flag_marker: bool = False
+    write_flag_marker: bool = True
 
 
 class ProofreadingExportResponse(StrictApiSchema):

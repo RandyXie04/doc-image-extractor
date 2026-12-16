@@ -454,7 +454,7 @@ def export_session_docx(
     excluded_group_keys: Sequence[str] = (),
     excluded_occurrence_ids: Sequence[str] = (),
     conflict_resolutions: Optional[Dict[str, str]] = None,
-    write_flag_marker: bool = False,
+    write_flag_marker: bool = True,
     sessions_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
