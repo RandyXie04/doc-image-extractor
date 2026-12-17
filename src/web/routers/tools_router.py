@@ -23,13 +23,13 @@ from typing import Any, Dict
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
+from src.utils.task_queue import TaskRecord, TaskStatus, get_task_queue, resolve_artifact_path
 from src.web.dependencies import (
     CFG,
     PATHS,
     is_local_dev_request,
     save_upload_file_safely,
 )
-from src.web.routers.pod_router import check_pod_deliverable_gate
 from src.web.schemas import ExtractImagesResponse
 
 router = APIRouter(tags=["tools"])
@@ -51,10 +51,13 @@ async def api_extract_images(file: UploadFile = File(...), to_grayscale: bool = 
     task_id = str(uuid.uuid4())
     temp_dir = PATHS.root / "scratch" / f"extract_{task_id}"
     input_file_path = temp_dir / orig_filename
+    orig_stem = Path(orig_filename).stem
+    output_zip_name = f"{orig_stem}_extracted_images.zip"
+    isolated_zip_name = f"{orig_stem}_{task_id[:8]}_extracted_images.zip"
+    output_zip_path = PATHS.output_dir / isolated_zip_name
     extracted_folder = temp_dir / "images"
-    output_zip_name = f"{Path(orig_filename).stem}_extracted_images.zip"
-    output_zip_path = PATHS.root / "data" / "03_output" / output_zip_name
 
+    output_zip_path.parent.mkdir(parents=True, exist_ok=True)
     temp_dir.mkdir(parents=True, exist_ok=True)
     await save_upload_file_safely(file, input_file_path, max_mb=CFG.max_upload_size_mb)
 
@@ -88,12 +91,40 @@ async def api_extract_images(file: UploadFile = File(...), to_grayscale: bool = 
             "created_at": time.time(),
         }
 
+        queue = get_task_queue()
+        queue.enqueue(
+            TaskRecord(
+                task_id=task_id,
+                task_type="extract_images",
+                stem=orig_stem,
+                status=TaskStatus.COMPLETED.value,
+                progress=100,
+                message=f"成功提取 {actual_files} 張圖片！",
+                engine="extract_images",
+                payload={"count": actual_files, "filename": output_zip_name},
+            )
+        )
+        queue.register_artifact(
+            task_id,
+            artifact_role="images_zip",
+            file_path=Path(zip_path),
+            filename=output_zip_name,
+            mime_type="application/zip",
+        )
+
+        zip_resolved = Path(zip_path).resolve()
+        root_resolved = PATHS.root.resolve()
+        try:
+            source_rel = zip_resolved.relative_to(root_resolved).as_posix()
+        except ValueError:
+            source_rel = str(zip_resolved)
+
         return ExtractImagesResponse(
             success=True,
             count=actual_files,
             download_url=f"/api/download_extracted_images/{task_id}",
             filename=output_zip_name,
-            source_path=f"data/03_output/{output_zip_name}",
+            source_path=source_rel,
             message=f"成功提取 {actual_files} 張圖片！",
         )
     except Exception as e:
@@ -113,6 +144,12 @@ async def download_extracted_images(task_id: str):
         zip_path = info["zip_path"]
         if os.path.exists(zip_path):
             return FileResponse(zip_path, media_type="application/zip", filename=info["filename"])
+
+    art = get_task_queue().get_artifact(task_id, artifact_role="images_zip")
+    if art is not None and not art.is_purged:
+        resolved = resolve_artifact_path(art)
+        if resolved.exists():
+            return FileResponse(str(resolved), media_type=art.mime_type or "application/zip", filename=art.filename)
     raise HTTPException(status_code=404, detail="檔案不存在或已過期")
 
 
@@ -122,6 +159,10 @@ async def open_folder(task_id: str, request: Request):
     target_path = None
     if task_id in extracted_image_tasks:
         target_path = extracted_image_tasks[task_id].get("zip_path")
+    if not target_path:
+        art = get_task_queue().get_artifact(task_id, artifact_role="images_zip")
+        if art is not None and not art.is_purged:
+            target_path = str(resolve_artifact_path(art))
 
     if not target_path or not os.path.exists(target_path):
         raise HTTPException(status_code=404, detail="資料夾或檔案不存在")
@@ -153,7 +194,6 @@ async def native_save_file(request: Request):
     source_full = (PATHS.root / source_rel_path).resolve()
     if not source_full.is_relative_to(PATHS.root.resolve()):
         raise HTTPException(status_code=404, detail="來源成果檔案不存在或存取受限")
-    check_pod_deliverable_gate(source_full)
     if not source_full.exists():
         raise HTTPException(status_code=404, detail="來源成果檔案不存在或存取受限")
 
@@ -213,8 +253,6 @@ async def open_file_folder(request: Request):
         full_path = (PATHS.root / raw_path).resolve()
         if not full_path.is_relative_to(PATHS.root.resolve()):
             raise HTTPException(status_code=404, detail="目標檔案存取受限")
-
-    check_pod_deliverable_gate(full_path)
 
     if not is_local_dev_request(request):
         return {"status": "fallback", "message": "遠端連線無法開啟伺服器資料夾，請改用瀏覽器下載。"}

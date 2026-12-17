@@ -3,7 +3,7 @@
 Main FastAPI Web Application (`src/web/app.py`)
 ================================================
 Central entrypoint assembling middleware, authentication, zero-log ephemeral lifecycle janitor,
-and decoupled sub-routers (OCR, Formula, POD Studio, Tools, System).
+and decoupled sub-routers (OCR, Formula, Proofreading, Tools, System).
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from config import CFG, PATHS
@@ -31,11 +31,11 @@ from src.utils.file_guard import (
 )
 from src.scripts.cleanup_scratch import cleanup_scratch
 from src.utils.path_helper import get_static_dir
-from src.utils.task_queue import get_event_broadcaster, get_task_queue
+from src.utils.task_queue import get_event_broadcaster, get_task_queue, resolve_artifact_path
 from src.web.dependencies import (
     track_background_task,
 )
-from src.web.schemas import QueueTaskItem, QueueTasksResponse
+from src.web.schemas import QueueTaskItem, QueueTasksResponse, TaskArtifactItem, TaskDetailResponse
 from src.web.routers.formula_router import (
     formula_tasks,
     process_pdf_sync,
@@ -45,7 +45,7 @@ from src.web.routers.ocr_router import (
     ocr_progress_dict,
     router as ocr_router,
 )
-from src.web.routers.pod_router import router as pod_router
+from src.web.routers.proofreading_router import router as proofreading_router
 from src.web.routers.system_router import router as system_router
 from src.web.routers.tools_router import (
     extracted_image_tasks,
@@ -66,9 +66,9 @@ process_pdf = process_pdf_sync
 def run_full_cleanup() -> dict:
     """
     全系統 24 小時無日誌與過期檔案安全清理器 (Full 24-Hour Janitor)
-    - 安全銷毀超期 (>24h) 之 03_output (含 pod_workspaces、backup_originals)、01_input、database_text、scratch、Temp
+    - 安全銷毀超期 (>24h) 之 03_output (含 backup_originals)、01_input、database_text、scratch、Temp
     - 保護正在執行之活躍任務檔案 (active_paths)，避免 Windows WinError 32 異常
-    - 同步清除 SQLite task_records 與 In-Memory 狀態字典中超時紀錄
+    - 同步清除 SQLite tasks / task_artifacts (data/app.db) 與 In-Memory 狀態字典中超時紀錄
     - 嚴格遵守無日誌架構 (Zero-Log)：若非必要除錯，銷毀殘留日誌
     """
     max_age_seconds = CFG.file_retention_hours * 3600
@@ -95,7 +95,6 @@ def run_full_cleanup() -> dict:
 
     target_dirs = [
         PATHS.output_dir,
-        PATHS.output_dir / "pod_workspaces",
         PATHS.input_dir,
         PATHS.data_dir / "database_text",
         PATHS.scratch_dir,
@@ -114,6 +113,7 @@ def run_full_cleanup() -> dict:
     purged_tasks_count = 0
     try:
         purged_tasks_count = queue.cleanup_expired_tasks(max_age_seconds=max_age_seconds)
+        queue.sync_purged_artifacts()
     except Exception:
         pass
 
@@ -148,6 +148,20 @@ cleanup_old_files = run_full_cleanup
 @asynccontextmanager
 async def lifespan(app_instance: FastAPI):
     PATHS.ensure_all()
+
+    try:
+        from src.proofreading.dictionary_store import get_dictionary_store
+        from src.utils.app_db import get_app_db
+
+        get_app_db()
+        seed_report = get_dictionary_store().ensure_seeded()
+        if seed_report.imported_categories:
+            print(
+                f"[AppDB] 已匯入字庫分類 {len(seed_report.imported_categories)} 個"
+                f"（共 {seed_report.imported_terms} 筆詞條，來源：{seed_report.source_mode}）"
+            )
+    except Exception as e:
+        print(f"[Startup Warning] AppDatabase initialization failed: {e}")
 
     try:
         import threading
@@ -320,6 +334,7 @@ async def get_queue_tasks(limit: int = 50, status: Optional[str] = None) -> Queu
         QueueTaskItem(
             task_id=t.task_id,
             stem=t.stem,
+            task_type=t.task_type,
             status=t.status,
             progress=t.progress,
             message=t.message,
@@ -331,6 +346,82 @@ async def get_queue_tasks(limit: int = 50, status: Optional[str] = None) -> Queu
         for t in get_task_queue().list_tasks(limit=limit, status=status)
     ]
     return QueueTasksResponse(tasks=tasks)
+
+
+@app.get("/api/tasks/{task_id}", response_model=TaskDetailResponse)
+async def get_task_detail(task_id: str) -> TaskDetailResponse:
+    """Retrieve durable task metadata and registered artifacts from `data/app.db`."""
+    queue = get_task_queue()
+    rec = queue.get_task(task_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="查無此任務記錄")
+    artifacts = [
+        TaskArtifactItem(
+            id=a.id,
+            task_id=a.task_id,
+            artifact_role=a.artifact_role,
+            filename=a.filename,
+            rel_path=a.rel_path,
+            mime_type=a.mime_type,
+            size_bytes=a.size_bytes,
+            is_purged=a.is_purged,
+            created_at=a.created_at,
+        )
+        for a in queue.list_artifacts(task_id)
+    ]
+    return TaskDetailResponse(
+        task=QueueTaskItem(
+            task_id=rec.task_id,
+            stem=rec.stem,
+            task_type=rec.task_type,
+            status=rec.status,
+            progress=rec.progress,
+            message=rec.message,
+            engine=rec.engine,
+            error=rec.error,
+            created_at=rec.created_at,
+            updated_at=rec.updated_at,
+        ),
+        artifacts=artifacts,
+    )
+
+
+@app.get("/api/tasks/{task_id}/download/{role}")
+async def download_task_artifact_by_role(task_id: str, role: str):
+    """Download a durable task artifact by role or alias (`docx`, `md`, `zip`)."""
+    queue = get_task_queue()
+    role_clean = role.strip().lower()
+    if role_clean == "docx":
+        candidate_roles = ("output_docx",)
+    elif role_clean == "md":
+        candidate_roles = ("output_md",)
+    elif role_clean == "zip":
+        candidate_roles = ("formula_zip", "images_zip")
+    else:
+        candidate_roles = (role_clean,)
+
+    matched_art = None
+    for cand_role in candidate_roles:
+        matched_art = queue.get_artifact(task_id, artifact_role=cand_role)
+        if matched_art is not None:
+            break
+
+    if matched_art is None:
+        raise HTTPException(status_code=404, detail="找不到對應的任務產出物，或已超過保存期限")
+
+    try:
+        resolved = resolve_artifact_path(matched_art)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if matched_art.is_purged or not resolved.exists():
+        raise HTTPException(status_code=410, detail="產出檔案已超過 24 小時保存期限或已被清理")
+
+    return FileResponse(
+        path=str(resolved),
+        media_type=matched_art.mime_type or "application/octet-stream",
+        filename=matched_art.filename,
+    )
 
 
 @app.post("/api/queue/cancel/{task_id}")
@@ -395,6 +486,6 @@ async def read_page(page: str):
 # Mount Modular Sub-Routers
 app.include_router(ocr_router)
 app.include_router(formula_router)
-app.include_router(pod_router)
+app.include_router(proofreading_router)
 app.include_router(tools_router)
 app.include_router(system_router)

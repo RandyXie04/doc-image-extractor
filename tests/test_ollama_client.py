@@ -190,36 +190,3 @@ def test_ensure_ollama_service_already_running():
     with patch("src.utils.ollama_client.is_ollama_available", return_value=True):
         assert ensure_ollama_service() is True
 
-
-def test_zero_silent_fallback_in_propagation():
-    from src.pod_studio import BookBlueprint, PropagationEngine
-
-    blueprint = BookBlueprint(
-        book_name="Test Doc",
-        template_styles_used=["Normal", "Heading 1"],
-    )
-    engine = PropagationEngine(blueprint=blueprint)
-
-    # 1. When Ollama is offline and an Ollama model is requested, must raise RuntimeError, NO silent fallback
-    with patch("src.utils.ollama_client.is_ollama_available", return_value=False):
-        with pytest.raises(RuntimeError) as exc_info:
-            engine.classify_paragraphs_hybrid(
-                paragraphs=[(1, "測試段落文字")],
-                model="qwen3.5:4b",
-                ai_client=MagicMock()  # Even if Gemini ai_client is provided, it must NOT fallback
-            )
-        assert "Ollama 服務未啟動" in str(exc_info.value)
-        assert "拒絕私自降級" in str(exc_info.value)
-
-    # 2. When Ollama is online but model is not installed, must raise RuntimeError
-    with patch("src.utils.ollama_client.is_ollama_available", return_value=True), \
-         patch("src.utils.ollama_client.is_model_installed", return_value=False):
-        with pytest.raises(RuntimeError) as exc_info:
-            engine.classify_paragraphs_hybrid(
-                paragraphs=[(1, "測試段落文字")],
-                model="qwen3.5:4b",
-                ai_client=MagicMock()
-            )
-        assert "尚未於 Ollama 中安裝" in str(exc_info.value)
-        assert "拒絕私自降級" in str(exc_info.value)
-

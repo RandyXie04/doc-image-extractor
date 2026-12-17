@@ -49,14 +49,14 @@ const DEV_MODE_STORAGE_KEY = 'developer_engineer_mode';
 
 /** @type {DocItem[]} */
 const FALLBACK_DOCS = [
-    { id: 'workflow', title: '全流程操作指南', category: '操作手冊', audience: 'all', icon: 'book', description: '全自動整稿 & POD' },
+    { id: 'workflow', title: '全流程操作指南', category: '操作手冊', audience: 'all', icon: 'book', description: '全自動整稿與輔助工具' },
     { id: 'about', title: '系統授權與內網部署', category: '操作手冊', audience: 'all', icon: 'shield', description: '開源授權與私有化規範' },
 ];
 
 /** @type {PluginSpec[]} */
 const FALLBACK_PLUGINS = [
     { id: 'ocr_pipeline', name: '全自動整稿', category: 'core_typesetting', description: '', icon: 'doc', entry_url: '/static/ocr_pipeline.html', is_enabled: true, order: 10 },
-    { id: 'pod_studio', name: 'POD 整稿', category: 'core_typesetting', description: '', icon: 'pod', entry_url: '/static/pod_studio.html', is_enabled: true, order: 20 },
+    { id: 'proofreading', name: '校對工作台', category: 'core_proofreading', description: '', icon: 'check', entry_url: '/static/proofreading.html', is_enabled: true, order: 30 },
     { id: 'founder_repair', name: '方正修復', category: 'auxiliary_task', description: '', icon: 'wrench', entry_url: '/static/founder_repair.html', is_enabled: true, order: 10 },
     { id: 'extract_images', name: '圖片提取', category: 'auxiliary_task', description: '', icon: 'image', entry_url: '/static/extract_images.html', is_enabled: true, order: 20 },
     { id: 'formula_extraction', name: '公式提取', category: 'auxiliary_task', description: '', icon: 'formula', entry_url: '/static/formula.html', is_enabled: true, order: 30 },

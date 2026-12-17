@@ -7,129 +7,13 @@ All models use `ConfigDict(extra="forbid")` to reject hallucinated keys at runti
 """
 
 from __future__ import annotations
-from typing import Annotated, Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class StrictApiSchema(BaseModel):
     """Base API schema forbidding undeclared fields."""
     model_config = ConfigDict(extra="forbid")
-
-
-# ---------------------------------------------------------------------------
-# P2 / P2-B: POD Studio Contracts
-# ---------------------------------------------------------------------------
-
-class PodSectionPreview(StrictApiSchema):
-    id: str
-    title: str
-    paragraphs: int = Field(..., ge=0)
-
-
-class PodExtractRawResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
-    session_id: str
-    raw_docx_name: str
-    ast_json_name: str
-    total_sections: int = Field(..., ge=0)
-    sections_preview: List[PodSectionPreview]
-
-
-class PodCompileBlueprintResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
-    session_id: str
-    blueprint: Dict[str, Any]
-    inferred_rules_count: int = Field(..., ge=0)
-    mandatory_badges: List[str]
-    detected_styles: List[str]
-    boundary_idx: int = Field(..., ge=0)
-    boundary_source: str
-    manual_boundary_anchor: str
-    boundary_context_text: str
-    total_paragraphs: int = Field(..., ge=0)
-    has_source_pdf: bool = False
-    detected_tables_count: int = Field(default=0, ge=0)
-
-
-class PodAuditSummary(StrictApiSchema):
-    total_sections: int = Field(..., ge=0)
-    passed_sections: int = Field(..., ge=0)
-    failed_sections: int = Field(..., ge=0)
-    green_count: int = Field(..., ge=0)
-    yellow_count: int = Field(..., ge=0)
-    red_count: int = Field(..., ge=0)
-    violations_count: int = Field(..., ge=0)
-
-
-class PodSectionAuditItem(StrictApiSchema):
-    section_id: str
-    title: str
-    traffic_light: Literal["green", "yellow", "red"]
-    status: Literal["GREEN", "YELLOW", "RED"]
-    char_count: int = Field(..., ge=0)
-    raw_char_count: int = Field(..., ge=0)
-    paragraph_count: int = Field(..., ge=0)
-    violations: List[Dict[str, Any]] = Field(default_factory=list)
-    message: str = ""
-
-
-class PodPropagateResponse(StrictApiSchema):
-    status: Literal["success", "blocked"] = "success"
-    session_id: str
-    engine_mode: Literal["rule_first", "hybrid_ai", "vlm_continuation"]
-    is_valid: bool
-    final_docx_name: Optional[str] = None
-    audit_summary: PodAuditSummary
-    audit_report: Dict[str, Any]
-
-
-class PodVlmContinuationResponse(StrictApiSchema):
-    status: Literal["success", "blocked"] = "success"
-    session_id: str
-    result: Dict[str, Any]
-    download_docx_url: Optional[str] = None
-    download_md_url: Optional[str] = None
-    audit_report_url: str
-
-
-class RuleFirstPropagationPayload(StrictApiSchema):
-    """Discriminated union branch for Rule-First deterministic propagation."""
-    engine_mode: Literal["rule_first"] = "rule_first"
-    session_id: str
-    blueprint_json: Optional[str] = None
-    manual_boundary_anchor: Optional[str] = None
-    manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
-
-
-class HybridAiPropagationPayload(StrictApiSchema):
-    """Discriminated union branch for Hybrid-AI propagation (rule + LLM/VLM)."""
-    engine_mode: Literal["hybrid_ai"] = "hybrid_ai"
-    session_id: str
-    model: str = "qwen3.5:4b"
-    blueprint_json: Optional[str] = None
-    manual_boundary_anchor: Optional[str] = None
-    manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
-
-
-class VlmContinuationPropagationPayload(StrictApiSchema):
-    """Discriminated union branch for VLM visual continuation."""
-    engine_mode: Literal["vlm_continuation"] = "vlm_continuation"
-    session_id: str
-    model: str = "gemini-3.8-flash"
-    max_continuation_sections: Optional[int] = Field(default=None, ge=1)
-    blueprint_json: Optional[str] = None
-    manual_boundary_anchor: Optional[str] = None
-    manual_boundary_idx: Optional[int] = Field(default=None, ge=0)
-
-
-PropagationPayload = Annotated[
-    Union[
-        RuleFirstPropagationPayload,
-        HybridAiPropagationPayload,
-        VlmContinuationPropagationPayload,
-    ],
-    Field(discriminator="engine_mode"),
-]
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +129,7 @@ class FontMappingSaveResponse(StrictApiSchema):
 class QueueTaskItem(StrictApiSchema):
     task_id: str
     stem: str
+    task_type: str = "ocr"
     status: str
     progress: int = Field(..., ge=0, le=100)
     message: str
@@ -256,6 +141,23 @@ class QueueTaskItem(StrictApiSchema):
 
 class QueueTasksResponse(StrictApiSchema):
     tasks: List[QueueTaskItem]
+
+
+class TaskArtifactItem(StrictApiSchema):
+    id: str
+    task_id: str
+    artifact_role: str
+    filename: str
+    rel_path: str
+    mime_type: str
+    size_bytes: int = Field(default=0, ge=0)
+    is_purged: bool = False
+    created_at: float
+
+
+class TaskDetailResponse(StrictApiSchema):
+    task: QueueTaskItem
+    artifacts: List[TaskArtifactItem] = Field(default_factory=list)
 
 
 class MarkdownRebuildRequest(StrictApiSchema):
@@ -346,16 +248,8 @@ class UpdateCheckResponse(StrictApiSchema):
 
 
 # ---------------------------------------------------------------------------
-# P1 / P2 / P3 Upgrades: Handoff, SSE & Observability Contracts
+# P1 / P2 / P3 Upgrades: SSE & Observability Contracts
 # ---------------------------------------------------------------------------
-
-class PodHandoffResponse(StrictApiSchema):
-    status: Literal["success"] = "success"
-    session_id: str
-    docx_name: str
-    pdf_name: str
-    total_paragraphs: int = Field(default=0, ge=0)
-    message: str = "已成功由 OCR 產出初稿建立 POD 整稿工作區"
 
 
 class HardwareTelemetryResponse(StrictApiSchema):
@@ -479,3 +373,203 @@ class SystemBootstrapResponse(StrictApiSchema):
     app_mode: AppModeResponse
     plugins: List[TaskPluginSpecItem]
     docs: List[DocCatalogueItem]
+
+
+# ---------------------------------------------------------------------------
+# Stage 2 / P1: Offline Proofreading Workbench (`proofreading.html`)
+# ---------------------------------------------------------------------------
+
+class ProofreadingCategoryItem(StrictApiSchema):
+    id: str
+    name: str
+    priority: int = 10
+    is_default_checked: bool = False
+    term_count: int = Field(default=0, ge=0)
+    nas_sync_status: Literal["synced", "pending", "failed"] = "synced"
+    last_exported_at: Optional[str] = None
+
+
+class ProofreadingCategoriesResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    source_mode: Literal["nas", "local_seed"] = "local_seed"
+    categories: List[ProofreadingCategoryItem] = Field(default_factory=list)
+
+
+class ProofreadingImportConflictItem(StrictApiSchema):
+    normalized_key: str
+    source_term: str
+    incoming_category: str
+    incoming_target: str
+    existing_category: str
+    existing_target: str
+
+
+class ProofreadingRescanResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    source_mode: Literal["nas", "local_seed"] = "local_seed"
+    imported_categories: List[str] = Field(default_factory=list)
+    skipped_categories: List[str] = Field(default_factory=list)
+    imported_terms: int = Field(default=0, ge=0)
+    skipped_rows: int = Field(default=0, ge=0)
+    conflict_count: int = Field(default=0, ge=0)
+    conflicts: List[ProofreadingImportConflictItem] = Field(default_factory=list)
+
+
+class ProofreadingTermItem(StrictApiSchema):
+    id: int
+    category_id: str
+    category_name: str
+    source_term: str
+    normalized_key: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+    updated_at: str = ""
+
+
+class ProofreadingTermSearchResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    total: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1)
+    offset: int = Field(default=0, ge=0)
+    items: List[ProofreadingTermItem] = Field(default_factory=list)
+
+
+class ProofreadingConflictCandidate(StrictApiSchema):
+    category_id: str
+    category_name: str
+    priority: int
+    source_term: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    note: str = ""
+
+
+class ProofreadingOccurrenceItem(StrictApiSchema):
+    coord_id: str
+    part: str
+    para_idx: int = Field(default=0, ge=0)
+    start: int = Field(default=0, ge=0)
+    end: int = Field(default=0, ge=0)
+    matched_text: str
+    context_before: str = ""
+    context_after: str = ""
+
+
+class ProofreadingTermGroupItem(StrictApiSchema):
+    group_key: str
+    source_display: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+    category_id: str
+    category_name: str
+    count: int = Field(default=0, ge=0)
+    has_conflict: bool = False
+    candidates: List[ProofreadingConflictCandidate] = Field(default_factory=list)
+
+
+class ProofreadingScanResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    filename: str
+    opencc_enabled: bool = True
+    opencc_changes: int = Field(default=0, ge=0)
+    total_groups: int = Field(default=0, ge=0)
+    total_occurrences: int = Field(default=0, ge=0)
+    groups: List[ProofreadingTermGroupItem] = Field(default_factory=list)
+
+
+class ProofreadingOccurrencesPageResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    group_key: str
+    total: int = Field(default=0, ge=0)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1)
+    has_more: bool = False
+    items: List[ProofreadingOccurrenceItem] = Field(default_factory=list)
+
+
+class ProofreadingExportRequest(StrictApiSchema):
+    session_id: str
+    excluded_group_keys: List[str] = Field(default_factory=list)
+    excluded_occurrence_ids: List[str] = Field(default_factory=list)
+    conflict_resolutions: Dict[str, str] = Field(default_factory=dict)
+    write_flag_marker: bool = True
+    enable_track_changes: bool = False
+
+
+class ProofreadingExportResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    session_id: str
+    filename: str
+    source_path: str
+    download_url: str
+    applied_count: int = Field(default=0, ge=0)
+    flagged_count: int = Field(default=0, ge=0)
+    track_changes_enabled: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Stage 4B / P3: Dictionary Online CRUD & Fault-Tolerant Backup Contracts
+# ---------------------------------------------------------------------------
+
+class ProofreadingTermCreateRequest(StrictApiSchema):
+    category_id: str = Field(..., min_length=1)
+    source_term: str = Field(..., min_length=1)
+    target_term: str = Field(..., min_length=1)
+    action_type: Literal["replace", "flag_review", "replace_and_flag"] = "replace"
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+
+
+class ProofreadingTermUpdateRequest(StrictApiSchema):
+    category_id: str = Field(..., min_length=1)
+    source_term: str = Field(..., min_length=1)
+    target_term: str = Field(..., min_length=1)
+    action_type: Literal["replace", "flag_review", "replace_and_flag"] = "replace"
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+
+
+class ProofreadingCrossCategoryWarning(StrictApiSchema):
+    term_id: int
+    category_id: str
+    category_name: str
+    source_term: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+
+
+class ProofreadingTermMutationResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    term: ProofreadingTermItem
+    cross_category_warnings: List[ProofreadingCrossCategoryWarning] = Field(default_factory=list)
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_sync_status: str = "pending"
+
+
+class ProofreadingTermDeleteResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    deleted_term_id: int
+    category_id: str
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_sync_status: str = "pending"
+
+
+class ProofreadingDuplicateCheckResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    query: str
+    normalized_key: str
+    matches: List[ProofreadingTermItem] = Field(default_factory=list)
+
+
+class ProofreadingBackupStatusResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_configured: bool = False
+    pending_categories: List[str] = Field(default_factory=list)
+    synced_categories: List[str] = Field(default_factory=list)
+    last_exported_at: Optional[str] = None
+    last_error: Optional[str] = None

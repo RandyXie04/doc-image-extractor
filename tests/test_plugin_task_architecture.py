@@ -98,21 +98,21 @@ def test_03_registry_singleton_and_builtins():
     assert ocr.spec.category == "core_typesetting"
 
     pod = registry1.get("pod_studio")
-    assert pod is not None
-    assert pod.spec.name == "POD 整稿"
+    assert pod is None
 
     proofreading = registry1.get("proofreading")
     assert proofreading is not None
+    assert proofreading.spec.name == "校對工作台"
     assert proofreading.spec.category == "core_proofreading"
-    assert proofreading.spec.is_enabled is False  # anchor for future pipeline
+    assert proofreading.spec.is_enabled is True
 
     founder = registry1.get("founder_repair")
     assert founder is not None
     assert founder.spec.category == "auxiliary_task"
 
-    # Enabled-only list does not include proofreading
+    # Enabled-only list includes proofreading and ocr_pipeline
     enabled_specs = registry1.list_specs(only_enabled=True)
-    assert not any(s.id == "proofreading" for s in enabled_specs)
+    assert any(s.id == "proofreading" for s in enabled_specs)
     assert any(s.id == "ocr_pipeline" for s in enabled_specs)
 
     # All specs include proofreading
@@ -165,12 +165,12 @@ def test_05_system_plugins_api_endpoint(client):
     assert data["total"] > 0
     ids = [p["id"] for p in data["plugins"]]
     assert "ocr_pipeline" in ids
-    assert "pod_studio" in ids
+    assert "pod_studio" not in ids
     assert "founder_repair" in ids
     assert "extract_images" in ids
     assert "formula_extraction" in ids
     assert "latex_studio" in ids
-    assert "proofreading" not in ids  # disabled by default
+    assert "proofreading" in ids
 
     # 2. Include disabled
     res_all = client.get("/api/system/plugins?include_disabled=true")
@@ -182,7 +182,7 @@ def test_05_system_plugins_api_endpoint(client):
     res_core = client.get("/api/system/plugins?category=core_typesetting")
     assert res_core.status_code == 200
     core_items = res_core.json()["plugins"]
-    assert len(core_items) >= 2
+    assert len(core_items) >= 1
     for item in core_items:
         assert item["category"] == "core_typesetting"
 

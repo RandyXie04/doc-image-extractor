@@ -355,7 +355,7 @@ DOCS_CATALOGUE = [
         "category": "操作手冊",
         "audience": "all",
         "icon": "book",
-        "description": "全自動整稿、POD 人工預修擴散與輔助工具標準作業流程",
+        "description": "全自動整稿、校對與輔助工具標準作業流程",
         "file": "docs/WORKFLOW_GUIDE.md",
     },
     {

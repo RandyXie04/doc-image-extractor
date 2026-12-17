@@ -66,33 +66,19 @@ class TaskPluginRegistry:
             order=10,
         )))
 
-        self.register(BuiltinTaskPlugin(TaskPluginSpec(
-            id="pod_studio",
-            name="POD 整稿",
-            category="core_typesetting",
-            description="依人工精修前 1~2 章之 Word 範本學習排版藍圖，批量擴散全書並驗收 CJK 骨架。",
-            icon="pod",
-            entry_url="/static/pod_studio.html",
-            api_prefix="/api/pod",
-            allowed_input_exts=[".docx", ".pdf"],
-            output_types=["docx", "md", "json"],
-            requires_gpu=False,
-            order=20,
-        )))
-
         # ── Core Proofreading (Second Core Architectural Extension Anchor) ─
         self.register(BuiltinTaskPlugin(TaskPluginSpec(
             id="proofreading",
-            name="輔助校對",
+            name="校對工作台",
             category="core_proofreading",
-            description="原文 PDF 幾何對照、版面標註、生僻字比對與字庫缺字校驗 (即將推出)。",
+            description="離線 OpenCC 簡轉繁、社內分類字庫掃描預覽與無損 Word 校對交付。",
             icon="check",
             entry_url="/static/proofreading.html",
             api_prefix="/api/proofreading",
-            allowed_input_exts=[".pdf", ".docx"],
-            output_types=["json", "docx"],
+            allowed_input_exts=[".docx"],
+            output_types=["docx"],
             requires_gpu=False,
-            is_enabled=False,
+            is_enabled=True,
             order=30,
         )))
 

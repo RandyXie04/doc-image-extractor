@@ -5,7 +5,6 @@ Test Suite for Sidebar Navigation & Documentation System
 Verifies:
 1. Sidebar hierarchical navigation structure:
    - 全自動整稿
-   - POD整稿
    - 輔助工具 (Collapsible group with 公式提取, 圖片提取, 方正修復, extensible list)
 2. Sidebar bottom settings section & Doc Viewer Modal integration.
 3. Backend `/api/docs` and `/api/docs/{doc_id}` documentation endpoints.
@@ -158,7 +157,9 @@ class TestSidebarAndDocs(unittest.TestCase):
         self.assertIn("gpu_name", data["hardware"])
         self.assertIn(data["app_mode"]["mode"], ("editor", "dev"))
         plugin_ids = {p["id"] for p in data["plugins"]}
-        self.assertTrue({"ocr_pipeline", "pod_studio", "founder_repair", "extract_images", "formula_extraction", "latex_studio"}.issubset(plugin_ids))
+        self.assertTrue({"ocr_pipeline", "founder_repair", "extract_images", "formula_extraction", "latex_studio"}.issubset(plugin_ids))
+        self.assertNotIn("pod_studio", plugin_ids)
+        self.assertEqual(self.client.get("/static/pod_studio.html", headers=self.auth_headers).status_code, 404)
 
         # Verify latex_studio page is served at both /static/ and root-relative /{page}.html
         for url in ("/static/latex_studio.html", "/latex_studio.html"):
