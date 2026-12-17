@@ -247,7 +247,7 @@ class DictionaryStore:
         self._seed_dir = Path(seed_dir) if seed_dir is not None else PATHS.seed_dictionaries_dir
         self._nas_dir_override = Path(nas_dir) if nas_dir is not None else None
         self._backup_dir_override = Path(backup_dir) if backup_dir is not None else None
-        self._backup_mode_override = backup_mode_override
+        self._backup_mode_override: Optional[BackupMode] = backup_mode_override
         self._seed_lock = threading.RLock()
         self._backup_cond = threading.Condition()
         self._backup_queue: List[str] = []
