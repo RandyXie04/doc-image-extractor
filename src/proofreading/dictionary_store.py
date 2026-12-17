@@ -965,9 +965,9 @@ class DictionaryStore:
     def resolve_backup_target(self) -> Tuple[Path, BackupMode, bool]:
         """Resolve one-way CSV backup folder (NAS when configured, else local fallback)."""
         if self._backup_dir_override is not None:
-            mode: BackupMode = (
-                self._backup_mode_override if self._backup_mode_override is not None else "nas"
-            )
+            mode: BackupMode = "nas"
+            if self._backup_mode_override is not None:
+                mode = self._backup_mode_override
             return (self._backup_dir_override, mode, mode == "nas")
         env_nas_backup = CFG.proofreading_nas_backup_dir.strip()
         if env_nas_backup:
