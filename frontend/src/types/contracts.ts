@@ -111,6 +111,7 @@ export interface FontMappingSaveResponse {
 export interface QueueTaskItem {
   readonly task_id: string;
   readonly stem: string;
+  readonly task_type: string;
   readonly status: string;
   readonly progress: number;
   readonly message: string;
@@ -122,6 +123,23 @@ export interface QueueTaskItem {
 
 export interface QueueTasksResponse {
   readonly tasks: QueueTaskItem[];
+}
+
+export interface TaskArtifactItem {
+  readonly id: string;
+  readonly task_id: string;
+  readonly artifact_role: string;
+  readonly filename: string;
+  readonly rel_path: string;
+  readonly mime_type: string;
+  readonly size_bytes: number;
+  readonly is_purged: boolean;
+  readonly created_at: number;
+}
+
+export interface TaskDetailResponse {
+  readonly task: QueueTaskItem;
+  readonly artifacts?: TaskArtifactItem[];
 }
 
 export interface MarkdownRebuildRequest {

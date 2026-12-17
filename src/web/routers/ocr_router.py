@@ -28,7 +28,13 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import ValidationError
 
 from src.utils.path_helper import strip_known_doc_extension
-from src.utils.task_queue import TaskRecord, TaskStatus, get_event_broadcaster, get_task_queue
+from src.utils.task_queue import (
+    TaskRecord,
+    TaskStatus,
+    get_event_broadcaster,
+    get_task_queue,
+    resolve_artifact_path,
+)
 from src.web.dependencies import (
     CFG,
     PATHS,
@@ -544,7 +550,9 @@ async def upload_and_run_ocr(
     queue.enqueue(
         TaskRecord(
             task_id=task_id,
+            task_type="ocr",
             stem=filename_stem,
+            source_file_id=file_id or None,
             status=TaskStatus.QUEUED.value,
             progress=0,
             message="正在初始化任務並排入佇列...",
@@ -813,6 +821,7 @@ async def upload_and_run_ocr(
                         queue.update_task(tid, status=TaskStatus.FAILED.value, message=fail_msg, error=fail_msg)
                         return
 
+                    _register_ocr_task_artifacts(queue, tid, stem, output_dir, docx_file, md_file)
                     ocr_progress_dict[stem]["progress"] = 100
                     ocr_progress_dict[stem]["message"] = "轉檔完成！"
                     ocr_progress_dict[stem]["status"] = "completed"
@@ -864,6 +873,53 @@ async def upload_and_run_ocr(
     return OcrRunStartResponse(message="OCR 管道已成功啟動", filename_stem=filename_stem, task_id=task_id)
 
 
+def _register_ocr_task_artifacts(
+    queue: Any,
+    task_id: str,
+    stem: str,
+    output_dir: Path,
+    docx_file: Path,
+    md_file: Path,
+) -> None:
+    """Persist isolated per-`task_id` copies and register OCR artifacts in `data/app.db`."""
+    try:
+        art_dir = output_dir / "task_artifacts" / task_id
+        art_dir.mkdir(parents=True, exist_ok=True)
+        if docx_file.exists():
+            iso_docx = art_dir / f"{stem}.docx"
+            shutil.copy2(docx_file, iso_docx)
+            queue.register_artifact(
+                task_id,
+                artifact_role="output_docx",
+                file_path=iso_docx,
+                filename=f"{stem}.docx",
+                mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        if md_file.exists():
+            iso_md = art_dir / f"{stem}.md"
+            shutil.copy2(md_file, iso_md)
+            queue.register_artifact(
+                task_id,
+                artifact_role="output_md",
+                file_path=iso_md,
+                filename=f"{stem}.md",
+                mime_type="text/markdown; charset=utf-8",
+            )
+        rare_json = output_dir / f"{stem}_rare_char_review.json"
+        if rare_json.exists():
+            iso_rare = art_dir / rare_json.name
+            shutil.copy2(rare_json, iso_rare)
+            queue.register_artifact(
+                task_id,
+                artifact_role="rare_char_report",
+                file_path=iso_rare,
+                filename=rare_json.name,
+                mime_type="application/json",
+            )
+    except Exception as exc:
+        logger.warning("Failed registering OCR artifacts for task %s: %s", task_id, exc)
+
+
 @router.get("/api/download_ocr_result/{filename_stem}/{ext}")
 async def download_ocr_result(filename_stem: str, ext: str):
     """Download converted Word docx or Markdown md file."""
@@ -877,11 +933,21 @@ async def download_ocr_result(filename_stem: str, ext: str):
     if not file_path.resolve().is_relative_to(output_dir.resolve()):
         raise HTTPException(status_code=400, detail="無效的檔案名稱")
 
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="檔案不存在或已過期")
-
     media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if ext == "docx" else "text/markdown; charset=utf-8"
-    return FileResponse(path=str(file_path), media_type=media_type, filename=f"{safe_stem}.{ext}")
+    if file_path.exists():
+        return FileResponse(path=str(file_path), media_type=media_type, filename=f"{safe_stem}.{ext}")
+
+    queue = get_task_queue()
+    rec = queue.get_task_by_stem(safe_stem)
+    if rec is not None:
+        role = "output_docx" if ext == "docx" else "output_md"
+        art = queue.get_artifact(rec.task_id, artifact_role=role)
+        if art is not None and not art.is_purged:
+            resolved = resolve_artifact_path(art)
+            if resolved.exists():
+                return FileResponse(path=str(resolved), media_type=art.mime_type or media_type, filename=art.filename)
+
+    raise HTTPException(status_code=404, detail="檔案不存在或已過期")
 
 
 @router.get("/api/get_markdown/{filename_stem}")
@@ -1047,6 +1113,10 @@ async def update_and_rebuild_docx(filename_stem: str, request: Request):
             )
 
         os.replace(str(temp_docx_file), str(docx_file))
+        queue = get_task_queue()
+        existing_rec = queue.get_task_by_stem(safe_stem)
+        if existing_rec is not None:
+            _register_ocr_task_artifacts(queue, existing_rec.task_id, safe_stem, output_dir, docx_file, md_file)
     except HTTPException:
         raise
     except Exception as exc:

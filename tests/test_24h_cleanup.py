@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from src.utils.file_guard import purge_expired_files, purge_in_memory_records
-from src.utils.task_queue import PersistentSQLiteTaskQueue, TaskRecord, TaskStatus
+from src.utils.task_queue import PersistentSQLiteTaskQueue, TaskRecord, TaskStatus, _to_iso_utc
 from src.web.app import run_full_cleanup
 
 
@@ -95,10 +95,14 @@ def test_sqlite_task_queue_cleanup_and_active_paths(tmp_path: Path):
         status=TaskStatus.COMPLETED.value,
         updated_at=old_time
     ))
-    # 手動更新 updated_at 為過期時間
+    # 手動更新 updated_at 為過期時間 (ISO-8601 UTC on unified tasks table)
     with queue._get_connection() as conn:
-        conn.execute("UPDATE task_records SET updated_at = ? WHERE task_id = 't1_done_old'", (old_time,))
+        conn.execute("UPDATE tasks SET updated_at = ? WHERE id = 't1_done_old'", (_to_iso_utc(old_time),))
         conn.commit()
+
+    old_art_file = tmp_path / "t1_old.docx"
+    old_art_file.write_bytes(b"old-docx")
+    queue.register_artifact("t1_done_old", artifact_role="output_docx", file_path=old_art_file)
 
     queue.enqueue(TaskRecord(
         task_id="t2_running",
@@ -106,6 +110,9 @@ def test_sqlite_task_queue_cleanup_and_active_paths(tmp_path: Path):
         status=TaskStatus.RUNNING.value,
         payload={"file_path": str(active_pdf)}
     ))
+    active_art_file = tmp_path / "t2_active.docx"
+    active_art_file.write_bytes(b"active-docx")
+    queue.register_artifact("t2_running", artifact_role="output_docx", file_path=active_art_file)
 
     queue.enqueue(TaskRecord(
         task_id="t3_fresh_done",
@@ -117,15 +124,23 @@ def test_sqlite_task_queue_cleanup_and_active_paths(tmp_path: Path):
     # 檢查提取活躍檔案路徑
     active_paths = queue.get_active_payload_paths()
     assert any(str(active_pdf) in str(p) for p in active_paths)
+    assert any(str(active_art_file) in str(p) for p in active_paths)
 
-    # 執行過期任務銷毀
+    # 執行過期任務銷毀（連同 CASCADE 移除 t1_done_old 的 artifact）
     purged = queue.cleanup_expired_tasks(max_age_seconds=86400)
     assert purged == 1
 
     # 驗證
     assert queue.get_task("t1_done_old") is None
+    assert queue.list_artifacts("t1_done_old") == []
     assert queue.get_task("t2_running") is not None
     assert queue.get_task("t3_fresh_done") is not None
+
+    # 驗證磁碟檔案移除後 sync_purged_artifacts 會標記 is_purged = True
+    active_art_file.unlink()
+    marked = queue.sync_purged_artifacts()
+    assert marked == 1
+    assert queue.get_artifact("t2_running", artifact_role="output_docx") is None
 
 
 def test_run_full_cleanup_smoke():

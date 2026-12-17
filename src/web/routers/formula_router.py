@@ -28,7 +28,7 @@ from PIL import Image, ImageDraw
 
 from src.core_agent import PDFConversionAgent
 from src.utils.path_helper import strip_known_doc_extension
-from src.utils.task_queue import TaskRecord, TaskStatus, get_task_queue
+from src.utils.task_queue import TaskRecord, TaskStatus, get_task_queue, resolve_artifact_path
 from src.web.dependencies import (
     CFG,
     PATHS,
@@ -188,9 +188,24 @@ def process_pdf_sync(
             formula_tasks[task_id]["message"] = "任務已由使用者取消"
             return
 
+        if curr_rec is None:
+            queue.enqueue(
+                TaskRecord(
+                    task_id=task_id,
+                    task_type="formula",
+                    stem=strip_known_doc_extension(Path(file_path).name),
+                    status=TaskStatus.RUNNING.value,
+                    progress=5,
+                    message="初始化視覺偵測模型...",
+                    engine="formula",
+                    payload={"file_path": str(file_path)},
+                )
+            )
+        else:
+            queue.update_task(task_id, status=TaskStatus.RUNNING.value, progress=5, message="初始化視覺偵測模型...")
+
         formula_tasks[task_id]["status"] = "processing"
         formula_tasks[task_id]["progress"] = 5.0
-        queue.update_task(task_id, status=TaskStatus.RUNNING.value, progress=5, message="初始化視覺偵測模型...")
 
         def log_fn(msg):
             formula_tasks[task_id]["log"] += f"{msg}\n"
@@ -251,6 +266,14 @@ def process_pdf_sync(
                 formula_tasks[task_id]["progress"] = 100.0
                 formula_tasks[task_id]["status"] = "completed"
                 formula_tasks[task_id]["message"] = "處理完成"
+                if zip_p and Path(zip_p).exists():
+                    queue.register_artifact(
+                        task_id,
+                        artifact_role="formula_zip",
+                        file_path=Path(zip_p),
+                        filename=Path(zip_p).name,
+                        mime_type="application/zip",
+                    )
                 queue.update_task(task_id, status=TaskStatus.COMPLETED.value, progress=100, message="處理完成")
                 return
             else:
@@ -309,6 +332,13 @@ def process_pdf_sync(
         msg_complete = f"處理完成，共提取 {len(results)} 個公式" if results else "處理完成：未偵測到公式"
         formula_tasks[task_id]["message"] = msg_complete
         formula_tasks[task_id]["log"] += f"{msg_complete}\n"
+        queue.register_artifact(
+            task_id,
+            artifact_role="formula_zip",
+            file_path=isolated_zip,
+            filename=isolated_zip.name,
+            mime_type="application/zip",
+        )
         queue.update_task(task_id, status=TaskStatus.COMPLETED.value, progress=100, message=msg_complete)
 
     except InterruptedError:
@@ -511,12 +541,14 @@ async def start_process(
     queue.enqueue(
         TaskRecord(
             task_id=task_id,
+            task_type="formula",
             stem=strip_known_doc_extension(orig_name) if orig_name else strip_known_doc_extension(Path(file_id).name),
+            source_file_id=file_id,
             status=TaskStatus.QUEUED.value,
             progress=0,
             message="排隊中，等待 GPU 資源釋放...",
             engine="formula",
-            payload={"file_path": str(file_path)},
+            payload={"file_path": str(file_path), "orig_name": orig_name or "已轉檔"},
         )
     )
 
@@ -582,13 +614,24 @@ async def get_status(task_id: str):
     """Retrieve status of formula extraction task."""
     if task_id in formula_tasks:
         return formula_tasks[task_id]
-    rec = get_task_queue().get_task(task_id)
+    queue = get_task_queue()
+    rec = queue.get_task(task_id)
     if rec:
+        art = queue.get_artifact(task_id, artifact_role="formula_zip") or queue.get_artifact(task_id)
+        zip_str: Optional[str] = None
+        if art is not None and not art.is_purged:
+            resolved = resolve_artifact_path(art)
+            if resolved.exists():
+                zip_str = str(resolved)
+        orig_name = rec.payload.get("orig_name") if isinstance(rec.payload, dict) else None
         return {
             "status": rec.status,
             "progress": float(rec.progress),
             "message": rec.message,
             "log": rec.message,
+            "result_file": zip_str,
+            "zip_file": zip_str,
+            "orig_name": orig_name or rec.stem,
             "created_at": rec.created_at,
         }
     return {"status": "not_found", "progress": 0.0, "message": "查無此任務記錄"}
@@ -603,6 +646,13 @@ async def download_result(task_id: str):
             raise HTTPException(status_code=404, detail="檔案不存在或已超過 24 小時保存期限由系統自動銷毀")
         media_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if path.endswith(".docx") else "application/zip"
         return FileResponse(path, media_type=media_type, filename=os.path.basename(path))
+
+    art = get_task_queue().get_artifact(task_id, artifact_role="formula_zip") or get_task_queue().get_artifact(task_id)
+    if art is not None and not art.is_purged:
+        resolved = resolve_artifact_path(art)
+        if not resolved.exists():
+            raise HTTPException(status_code=404, detail="檔案不存在或已超過 24 小時保存期限由系統自動銷毀")
+        return FileResponse(str(resolved), media_type=art.mime_type, filename=art.filename)
     raise HTTPException(status_code=404, detail="成果檔案不存在或任務未完成")
 
 
@@ -614,6 +664,13 @@ async def download_formulas(task_id: str):
         if not os.path.exists(path):
             raise HTTPException(status_code=404, detail="檔案不存在或已超過 24 小時保存期限由系統自動銷毀")
         return FileResponse(path, media_type="application/zip", filename=os.path.basename(path))
+
+    art = get_task_queue().get_artifact(task_id, artifact_role="formula_zip")
+    if art is not None and not art.is_purged:
+        resolved = resolve_artifact_path(art)
+        if not resolved.exists():
+            raise HTTPException(status_code=404, detail="檔案不存在或已超過 24 小時保存期限由系統自動銷毀")
+        return FileResponse(str(resolved), media_type=art.mime_type or "application/zip", filename=art.filename)
     raise HTTPException(status_code=404, detail="公式圖檔包不存在或任務未完成")
 
 

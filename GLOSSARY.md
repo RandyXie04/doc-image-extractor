@@ -18,7 +18,7 @@ Single source of truth for `doc-image-extractor` ubiquitous domain language, act
 | **圖片無損提取與桌面交付** | `src/web/routers/tools_router.py`, `src/scripts/extract_images.py`, `src/scripts/pdf_image_extractor.py`, `src/scripts/native_dialog.py`, `src/web/static/extract_images.html` | OpenXML / PDF XObject 無損取圖、Alpha 白底化、本機另存與區網下載雙模 |
 | **方正字型修復** | `src/founder_tools/fix_founder_fonts.py`, `src/founder_tools/core/ai_kaiti_classifier.py`, `src/founder_tools/core/run_slicer.py`, `src/founder_tools/core/footnote_matcher.py`, `src/web/static/founder_repair.html` | 修復方正 BDC 編碼與亂碼、雙向腳注匹配 |
 | **離線校對工作台（P1 已啟用；P2~P3 規劃中）** | `src/proofreading/dictionary_store.py`, `src/proofreading/docx_proofreader.py`, `src/utils/openxml_text.py`, `src/web/routers/proofreading_router.py`, `src/plugins/registry.py` (`id="proofreading"`), `src/web/static/proofreading.html` | OpenCC `s2twp` + 雙分類字表（`統一用字表`/`人工覆核提醒`）+ 匯入期衝突攔截 + 無損寫回 |
-| **任務佇列與統一 SQLite 底座** | `src/utils/app_db.py` (`data/app.db`, Stage 2 啟用字庫表), `src/utils/task_queue.py` (`data/task_queue.db` 待整併), `src/utils/file_guard.py` | WAL 模式、`busy_timeout=5000`、SSE 事件廣播 (`TaskEventBroadcaster`)、雙層上傳防禦 |
+| **任務佇列與統一 SQLite 底座** | `src/utils/app_db.py`, `src/utils/task_queue.py` (`data/app.db`: `tasks` + `task_artifacts`), `src/utils/file_guard.py` | WAL 模式、`busy_timeout=5000`、SSE 事件廣播 (`TaskEventBroadcaster`)、`/api/tasks/{task_id}` 持久查詢與下載 |
 | **外掛註冊、系統遙測與型別契約** | `src/plugins/base.py`, `src/plugins/registry.py`, `src/web/routers/system_router.py`, `src/web/schemas.py`, `src/extraction/contracts.py`, `src/scripts/generate_ts_contracts.py`, `frontend/src/types/contracts.ts` | `StrictApiSchema` / `StrictContractModel` (`extra="forbid"`)、Pydantic → TS 自動生成 |
 
 ---
@@ -68,9 +68,9 @@ In `src/scripts/process_ocr.py` and `src/scripts/ocr_rare_char_corrector.py`, no
 - **2-Category Legacy Word-Pair Import & Conflict Gate (`src/proofreading/dictionary_store.py`)**: Imports `word_pairs.txt` into 2 default-checked categories (`統一用字表` including Hanzi single-char variants, and `人工覆核提醒` for all `▼`-flagged review/domain-dependent terms, retaining `▼` in exported `.docx` by default via `write_flag_marker=True`), dropping quotes (`‘’“”`) & fullwidth digits (`０..９`) already handled at extraction time and blocking cross-category duplicates (`ImportConflict`) on CSV import.
 - **One-Way NAS CSV Backup**: Local SQLite remains primary write source; updates asynchronously export `UTF-8-BOM` `.csv` backups to NAS without blocking on file locks (`WinError 32`) (deferred to P3).
 
-### Unified Local SQLite Architecture (`data/app.db` — Stage 2 Core)
+### Unified Local SQLite Architecture (`data/app.db` — Stage 2–3 Active)
 
-Single-file embedded SQLite (`src/utils/app_db.py`: `PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`) serving <= 10 offline-LAN users. Pre-creates all 10 schema tables (`glossary_categories`/`glossary_terms` active in Stage 2; `tasks`/`task_artifacts` in Stage 3; auth/templates/logs in Stage 4), while protecting `data/app.db` and `data/dictionaries/` from 24-hour ephemeral cleanup (`run_full_cleanup()` in `src/web/app.py`, `PROTECTED_DATA_NAMES` in `src/scripts/startup_maintenance.py`).
+Single-file embedded SQLite (`src/utils/app_db.py`: `PRAGMA journal_mode=WAL`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`) serving <= 10 offline-LAN users. Pre-creates all 10 schema tables (`glossary_categories`/`glossary_terms` active in Stage 2; `tasks`/`task_artifacts` converged via `src/utils/task_queue.py` across `ocr_router`, `formula_router`, `tools_router`, and `/api/tasks/{task_id}` in Stage 3; auth/templates/logs planned for Stage 4), while protecting `data/app.db` and `data/dictionaries/` from 24-hour ephemeral cleanup (`run_full_cleanup()` in `src/web/app.py`, `PROTECTED_DATA_NAMES` in `src/scripts/startup_maintenance.py`).
 
 ### Concurrency, Security & Contracts
 

@@ -129,6 +129,7 @@ class FontMappingSaveResponse(StrictApiSchema):
 class QueueTaskItem(StrictApiSchema):
     task_id: str
     stem: str
+    task_type: str = "ocr"
     status: str
     progress: int = Field(..., ge=0, le=100)
     message: str
@@ -140,6 +141,23 @@ class QueueTaskItem(StrictApiSchema):
 
 class QueueTasksResponse(StrictApiSchema):
     tasks: List[QueueTaskItem]
+
+
+class TaskArtifactItem(StrictApiSchema):
+    id: str
+    task_id: str
+    artifact_role: str
+    filename: str
+    rel_path: str
+    mime_type: str
+    size_bytes: int = Field(default=0, ge=0)
+    is_purged: bool = False
+    created_at: float
+
+
+class TaskDetailResponse(StrictApiSchema):
+    task: QueueTaskItem
+    artifacts: List[TaskArtifactItem] = Field(default_factory=list)
 
 
 class MarkdownRebuildRequest(StrictApiSchema):

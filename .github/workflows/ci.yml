@@ -94,6 +94,7 @@ jobs:
             src/web/routers/tools_router.py \
             src/utils/app_db.py \
             src/utils/openxml_text.py \
+            src/utils/task_queue.py \
             src/proofreading \
             src/extraction/contracts.py \
             src/extraction/book_ast.py \
