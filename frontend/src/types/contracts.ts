@@ -404,6 +404,7 @@ export interface ProofreadingExportRequest {
   readonly excluded_occurrence_ids?: string[];
   readonly conflict_resolutions?: Record<string, string>;
   readonly write_flag_marker: boolean;
+  readonly enable_track_changes: boolean;
 }
 
 export interface ProofreadingExportResponse {
@@ -414,6 +415,7 @@ export interface ProofreadingExportResponse {
   readonly download_url: string;
   readonly applied_count: number;
   readonly flagged_count: number;
+  readonly track_changes_enabled: boolean;
 }
 
 export interface ParagraphLayoutContract {

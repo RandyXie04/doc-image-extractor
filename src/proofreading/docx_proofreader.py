@@ -14,11 +14,13 @@ footnotes, and endnotes via `\uFFFC` hard barriers:
 
 from __future__ import annotations
 
+import copy
 import difflib
 import json
 import re
 import shutil
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
@@ -150,6 +152,324 @@ def _replace_span_in_segments(
     _set_t_text(last_seg.t_el, new_last)
     if not new_last:
         _cleanup_run_if_empty(last_seg.r_el)
+
+
+class _RevisionIdAllocator:
+    """Global `w:id` allocator scanning all XML parts so Track Changes never collide."""
+
+    def __init__(self, doc: Any) -> None:
+        self._next_id = self._scan_max_revision_id(doc) + 1
+
+    @staticmethod
+    def _max_id_in_tree(root: Any) -> int:
+        max_id = 0
+        id_attr = f"{_W}id"
+        for el in root.iter():
+            raw = el.get(id_attr)
+            if raw is None:
+                continue
+            try:
+                val = int(raw)
+            except (TypeError, ValueError):
+                continue
+            if val > max_id:
+                max_id = val
+        return max_id
+
+    @classmethod
+    def _scan_max_revision_id(cls, doc: Any) -> int:
+        max_id = cls._max_id_in_tree(doc.part._element)
+        parser = _safe_xml_parser()
+        pkg = getattr(doc.part, "package", None)
+        for part in pkg.parts if pkg is not None else ():
+            if part is doc.part:
+                continue
+            partname = str(getattr(part, "partname", ""))
+            content_type = str(getattr(part, "content_type", ""))
+            if not (partname.endswith(".xml") or content_type.endswith("+xml")):
+                continue
+            blob = getattr(part, "blob", None)
+            if not blob:
+                continue
+            try:
+                part_root = etree.fromstring(blob, parser=parser)
+            except etree.XMLSyntaxError:
+                continue
+            part_max = cls._max_id_in_tree(part_root)
+            if part_max > max_id:
+                max_id = part_max
+        return max_id
+
+    def next_id(self) -> int:
+        rev_id = self._next_id
+        self._next_id += 1
+        return rev_id
+
+
+def _clone_rpr(r_el: Any) -> Any:
+    if r_el is None:
+        return None
+    rpr = r_el.find(f"{_W}rPr")
+    return copy.deepcopy(rpr) if rpr is not None else None
+
+
+def _make_del_element(
+    rev_id: int,
+    author: str,
+    iso_date: str,
+    deleted_slices: Sequence[Tuple[Any, str]],
+) -> Any:
+    del_el = etree.Element(f"{_W}del")
+    del_el.set(f"{_W}id", str(rev_id))
+    del_el.set(f"{_W}author", author)
+    del_el.set(f"{_W}date", iso_date)
+
+    for src_r_el, slice_text in deleted_slices:
+        if not slice_text:
+            continue
+        r_node = etree.SubElement(del_el, f"{_W}r")
+        rpr = _clone_rpr(src_r_el)
+        if rpr is not None:
+            r_node.append(rpr)
+        del_text_el = etree.SubElement(r_node, f"{_W}delText")
+        _set_t_text(del_text_el, slice_text)
+    return del_el
+
+
+def _make_ins_element(
+    rev_id: int,
+    author: str,
+    iso_date: str,
+    style_r_el: Any,
+    replacement_text: str,
+) -> Any:
+    ins_el = etree.Element(f"{_W}ins")
+    ins_el.set(f"{_W}id", str(rev_id))
+    ins_el.set(f"{_W}author", author)
+    ins_el.set(f"{_W}date", iso_date)
+
+    r_node = etree.SubElement(ins_el, f"{_W}r")
+    rpr = _clone_rpr(style_r_el)
+    if rpr is not None:
+        r_node.append(rpr)
+    t_el = etree.SubElement(r_node, f"{_W}t")
+    _set_t_text(t_el, replacement_text)
+    return ins_el
+
+
+def _insert_after(anchor_el: Any, nodes: Sequence[Any]) -> None:
+    parent = anchor_el.getparent()
+    if parent is None:
+        return
+    pos = parent.index(anchor_el) + 1
+    for node in nodes:
+        if node is not None:
+            parent.insert(pos, node)
+            pos += 1
+
+
+def _build_trailing_run(style_r_el: Any, suffix: str, trailing_nodes: Sequence[Any]) -> Any:
+    if not suffix and not trailing_nodes:
+        return None
+    trailing_r = etree.Element(f"{_W}r")
+    rpr = _clone_rpr(style_r_el)
+    if rpr is not None:
+        trailing_r.append(rpr)
+    if suffix:
+        t_el = etree.SubElement(trailing_r, f"{_W}t")
+        _set_t_text(t_el, suffix)
+    for node in trailing_nodes:
+        trailing_r.append(node)
+    return trailing_r
+
+
+def _replace_segment_slice_tracked(
+    seg: _TextSegment,
+    s_off: int,
+    e_off: int,
+    *,
+    replacement_text: Optional[str],
+    allocator: _RevisionIdAllocator,
+    author_name: str,
+    iso_date: str,
+) -> None:
+    """Replace `[s_off, e_off)` inside a single `<w:t>` segment with `<w:del>` (+ optional `<w:ins>`)."""
+    r_el = seg.r_el
+    prefix = seg.text[:s_off]
+    deleted = seg.text[s_off:e_off]
+    suffix = seg.text[e_off:]
+
+    r_children = list(r_el)
+    t_idx = r_children.index(seg.t_el)
+    trailing_nodes = r_children[t_idx + 1 :]
+
+    seg.text = prefix
+    seg.end = seg.start + len(prefix)
+    _set_t_text(seg.t_el, prefix)
+
+    del_el = _make_del_element(allocator.next_id(), author_name, iso_date, [(r_el, deleted)])
+    ins_el = (
+        _make_ins_element(allocator.next_id(), author_name, iso_date, r_el, replacement_text)
+        if replacement_text
+        else None
+    )
+    trailing_r = _build_trailing_run(r_el, suffix, trailing_nodes)
+    _insert_after(r_el, [del_el, ins_el, trailing_r])
+
+    if not prefix:
+        _cleanup_run_if_empty(r_el)
+
+
+def _replace_span_with_track_changes(
+    segments: Sequence[_TextSegment],
+    rep_start: int,
+    rep_end: int,
+    replacement_text: str,
+    allocator: _RevisionIdAllocator,
+    author_name: str,
+    iso_date: str,
+) -> bool:
+    """
+    Wrap `[rep_start, rep_end) -> replacement_text` as `<w:del>` + `<w:ins>`.
+    MUST be invoked strictly right-to-left (`rep_start` descending).
+    """
+    if rep_start == rep_end:
+        if not replacement_text:
+            return False
+        target_seg: Optional[_TextSegment] = None
+        for seg in segments:
+            if seg.start <= rep_start <= seg.end:
+                target_seg = seg
+                if seg.start <= rep_start < seg.end:
+                    break
+        if target_seg is None:
+            return False
+        ins_el = _make_ins_element(
+            allocator.next_id(),
+            author_name,
+            iso_date,
+            target_seg.r_el,
+            replacement_text,
+        )
+        _insert_after(target_seg.r_el, [ins_el])
+        return True
+
+    overlapping = [seg for seg in segments if seg.end > rep_start and seg.start < rep_end]
+    if not overlapping:
+        return False
+
+    first_seg = overlapping[0]
+    last_seg = overlapping[-1]
+
+    if first_seg is last_seg:
+        s_off = max(0, rep_start - first_seg.start)
+        e_off = min(len(first_seg.text), rep_end - first_seg.start)
+        deleted = first_seg.text[s_off:e_off]
+        if not deleted or deleted == replacement_text:
+            return False
+        _replace_segment_slice_tracked(
+            first_seg,
+            s_off,
+            e_off,
+            replacement_text=replacement_text or None,
+            allocator=allocator,
+            author_name=author_name,
+            iso_date=iso_date,
+        )
+        return True
+
+    s_off = max(0, rep_start - first_seg.start)
+    e_off = min(len(last_seg.text), rep_end - last_seg.start)
+    raw_slices: List[Tuple[_TextSegment, str]] = [(first_seg, first_seg.text[s_off:])]
+    for mid_seg in overlapping[1:-1]:
+        raw_slices.append((mid_seg, mid_seg.text))
+    raw_slices.append((last_seg, last_seg.text[:e_off]))
+
+    deleted_slices = [(seg.r_el, txt) for seg, txt in raw_slices if txt]
+    if not deleted_slices:
+        return False
+    full_deleted = "".join(txt for _, txt in deleted_slices)
+    if full_deleted == replacement_text:
+        return False
+
+    # Case B: multiple <w:t> inside a single <w:r>
+    if first_seg.r_el is last_seg.r_el:
+        r_el = first_seg.r_el
+        prefix = first_seg.text[:s_off]
+        suffix = last_seg.text[e_off:]
+        r_children = list(r_el)
+        trailing_nodes = r_children[r_children.index(last_seg.t_el) + 1 :]
+
+        first_seg.text = prefix
+        first_seg.end = first_seg.start + len(prefix)
+        _set_t_text(first_seg.t_el, prefix)
+        for seg, _ in raw_slices[1:]:
+            seg.text = ""
+            seg.end = seg.start
+            seg.t_el.text = ""
+
+        del_el = _make_del_element(allocator.next_id(), author_name, iso_date, deleted_slices)
+        ins_el = (
+            _make_ins_element(allocator.next_id(), author_name, iso_date, r_el, replacement_text)
+            if replacement_text
+            else None
+        )
+        trailing_r = _build_trailing_run(r_el, suffix, trailing_nodes)
+        _insert_after(r_el, [del_el, ins_el, trailing_r])
+        _cleanup_run_if_empty(r_el)
+        return True
+
+    # Case D: cross-container match (e.g. <w:p> and <w:hyperlink>) -> keep containers intact
+    parents = {seg.r_el.getparent() for seg in overlapping}
+    if len(parents) > 1 or None in parents:
+        # Process from right to left so per-parent indices stay valid
+        for idx in range(len(overlapping) - 1, -1, -1):
+            seg = overlapping[idx]
+            seg_s = s_off if idx == 0 else 0
+            seg_e = e_off if idx == len(overlapping) - 1 else len(seg.text)
+            if seg_s >= seg_e:
+                continue
+            _replace_segment_slice_tracked(
+                seg,
+                seg_s,
+                seg_e,
+                replacement_text=(replacement_text or None) if idx == 0 else None,
+                allocator=allocator,
+                author_name=author_name,
+                iso_date=iso_date,
+            )
+        return True
+
+    # Case C: multiple <w:r> sharing the same parent container (<w:p> or <w:hyperlink>)
+    new_first = first_seg.text[:s_off]
+    first_seg.text = new_first
+    first_seg.end = first_seg.start + len(new_first)
+    _set_t_text(first_seg.t_el, new_first)
+
+    del_el = _make_del_element(allocator.next_id(), author_name, iso_date, deleted_slices)
+    ins_el = (
+        _make_ins_element(allocator.next_id(), author_name, iso_date, first_seg.r_el, replacement_text)
+        if replacement_text
+        else None
+    )
+    _insert_after(first_seg.r_el, [del_el, ins_el])
+
+    for mid_seg in overlapping[1:-1]:
+        mid_seg.text = ""
+        mid_seg.end = mid_seg.start
+        mid_seg.t_el.text = ""
+        _cleanup_run_if_empty(mid_seg.r_el)
+
+    new_last = last_seg.text[e_off:]
+    last_seg.text = new_last
+    last_seg.end = last_seg.start + len(new_last)
+    _set_t_text(last_seg.t_el, new_last)
+    if not new_last:
+        _cleanup_run_if_empty(last_seg.r_el)
+
+    if not new_first:
+        _cleanup_run_if_empty(first_seg.r_el)
+    return True
 
 
 def _apply_opencc_to_paragraph(p_el: Any, converter: Any) -> int:
@@ -455,11 +775,14 @@ def export_session_docx(
     excluded_occurrence_ids: Sequence[str] = (),
     conflict_resolutions: Optional[Dict[str, str]] = None,
     write_flag_marker: bool = True,
+    enable_track_changes: bool = False,
+    author_name: str = "校對系統",
     sessions_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """
     Stage 3: Apply accepted dictionary rules strictly right-to-left on a copy
-    of `base.docx` and emit a clean proofread `.docx`.
+    of `base.docx` and emit either a clean `.docx` (P1) or a Word native
+    `<w:del>`/`<w:ins>` Track Changes `.docx` (P2).
     """
     session_dir, snapshot = _load_snapshot(session_id, sessions_root=sessions_root)
     base_docx = session_dir / "base.docx"
@@ -516,19 +839,42 @@ def export_session_docx(
     if edits_by_para:
         doc = docx.Document(str(out_path))
         parts_modified = False
+        allocator = _RevisionIdAllocator(doc) if enable_track_changes else None
+        iso_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if enable_track_changes else ""
+        clean_author = (author_name or "").strip() or "校對系統"
+
+        def _apply_para_edits(p_el: Any, para_edits: List[Tuple[int, int, str, str]]) -> bool:
+            nonlocal applied_count, flagged_count
+            _, segments = _collect_paragraph_segments(p_el)
+            para_edits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            touched = False
+            for rep_start, rep_end, rep_text, act in para_edits:
+                if enable_track_changes and allocator is not None:
+                    changed = _replace_span_with_track_changes(
+                        segments,
+                        rep_start,
+                        rep_end,
+                        rep_text,
+                        allocator,
+                        clean_author,
+                        iso_date,
+                    )
+                    if not changed:
+                        continue
+                else:
+                    _replace_span_in_segments(segments, rep_start, rep_end, rep_text)
+                applied_count += 1
+                if act in ("flag_review", "replace_and_flag"):
+                    flagged_count += 1
+                touched = True
+            return touched
 
         for para_idx, p_el in enumerate(_iter_part_paragraphs(doc.part._element, "body")):
             para_edits = edits_by_para.get(("body", para_idx))
             if not para_edits:
                 continue
-            _, segments = _collect_paragraph_segments(p_el)
-            para_edits.sort(key=lambda item: (item[0], item[1]), reverse=True)
-            for rep_start, rep_end, rep_text, act in para_edits:
-                _replace_span_in_segments(segments, rep_start, rep_end, rep_text)
-                applied_count += 1
-                if act in ("flag_review", "replace_and_flag"):
-                    flagged_count += 1
-            parts_modified = True
+            if _apply_para_edits(p_el, para_edits):
+                parts_modified = True
 
         parser = _safe_xml_parser()
         pkg = getattr(doc.part, "package", None)
@@ -545,14 +891,8 @@ def export_session_docx(
                 para_edits = edits_by_para.get((part_name, para_idx))
                 if not para_edits:
                     continue
-                _, segments = _collect_paragraph_segments(p_el)
-                para_edits.sort(key=lambda item: (item[0], item[1]), reverse=True)
-                for rep_start, rep_end, rep_text, act in para_edits:
-                    _replace_span_in_segments(segments, rep_start, rep_end, rep_text)
-                    applied_count += 1
-                    if act in ("flag_review", "replace_and_flag"):
-                        flagged_count += 1
-                part_touched = True
+                if _apply_para_edits(p_el, para_edits):
+                    part_touched = True
             if part_touched:
                 part._blob = etree.tostring(
                     part_root,
@@ -571,6 +911,7 @@ def export_session_docx(
         "output_path": out_path,
         "applied_count": applied_count,
         "flagged_count": flagged_count,
+        "track_changes_enabled": bool(enable_track_changes),
     }
 
 

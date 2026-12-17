@@ -106,8 +106,17 @@
                     <div id="prGroupList" class="pr-group-list"></div>
 
                     <div class="pr-delivery-bar">
-                        <span id="prDeliverySummary" class="pr-status-text">準備匯出乾淨版 Word</span>
-                        <button type="button" class="btn btn-primary" id="prExportBtn">下載校對後 Word</button>
+                        <label class="pr-switch-row pr-track-changes-row" for="prTrackChangesToggle">
+                            <input type="checkbox" id="prTrackChangesToggle">
+                            <span>
+                                <strong>啟用 Word 追蹤修訂效果</strong>
+                                <span class="hint" style="display: block;">僅標記人工字庫修改處；於 Word 拒絕修訂將退回簡轉繁底稿字詞。</span>
+                            </span>
+                        </label>
+                        <div class="pr-delivery-actions">
+                            <span id="prDeliverySummary" class="pr-status-text">準備匯出乾淨版 Word</span>
+                            <button type="button" class="btn btn-primary" id="prExportBtn">下載校對後 Word</button>
+                        </div>
                         <div id="prSaveMount" class="pr-save-mount"></div>
                     </div>
                 </section>

@@ -233,6 +233,7 @@ async def export_proofread_docx(req: ProofreadingExportRequest) -> ProofreadingE
             excluded_occurrence_ids=req.excluded_occurrence_ids,
             conflict_resolutions=req.conflict_resolutions,
             write_flag_marker=req.write_flag_marker,
+            enable_track_changes=req.enable_track_changes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -254,6 +255,7 @@ async def export_proofread_docx(req: ProofreadingExportRequest) -> ProofreadingE
         download_url=f"/api/proofreading/sessions/{req.session_id}/download",
         applied_count=int(result["applied_count"]),
         flagged_count=int(result["flagged_count"]),
+        track_changes_enabled=bool(result.get("track_changes_enabled", req.enable_track_changes)),
     )
 
 

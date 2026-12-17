@@ -497,6 +497,7 @@ class ProofreadingExportRequest(StrictApiSchema):
     excluded_occurrence_ids: List[str] = Field(default_factory=list)
     conflict_resolutions: Dict[str, str] = Field(default_factory=dict)
     write_flag_marker: bool = True
+    enable_track_changes: bool = False
 
 
 class ProofreadingExportResponse(StrictApiSchema):
@@ -507,3 +508,4 @@ class ProofreadingExportResponse(StrictApiSchema):
     download_url: str
     applied_count: int = Field(default=0, ge=0)
     flagged_count: int = Field(default=0, ge=0)
+    track_changes_enabled: bool = False

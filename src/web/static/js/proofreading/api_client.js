@@ -91,9 +91,10 @@ export async function fetchOccurrences({ sessionId, groupKey, offset = 0, limit 
  *   excluded_group_keys: string[],
  *   excluded_occurrence_ids: string[],
  *   conflict_resolutions: Record<string, string>,
- *   write_flag_marker: boolean
+ *   write_flag_marker: boolean,
+ *   enable_track_changes?: boolean
  * }} payload
- * @returns {Promise<{ session_id: string, filename: string, source_path: string, download_url: string, applied_count: number, flagged_count: number }>}
+ * @returns {Promise<{ session_id: string, filename: string, source_path: string, download_url: string, applied_count: number, flagged_count: number, track_changes_enabled?: boolean }>}
  */
 export async function exportDocument(payload) {
     const res = await fetch('/api/proofreading/export', {

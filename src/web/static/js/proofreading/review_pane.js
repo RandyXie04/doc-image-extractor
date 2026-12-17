@@ -56,6 +56,7 @@ export class ReviewPaneController {
         this.selectAllBtn = document.getElementById('prSelectAllBtn');
         this.deselectAllBtn = document.getElementById('prDeselectAllBtn');
         this.writeFlagToggle = /** @type {HTMLInputElement | null} */ (document.getElementById('prWriteFlagToggle'));
+        this.trackChangesToggle = /** @type {HTMLInputElement | null} */ (document.getElementById('prTrackChangesToggle'));
         this.emptyStateEl = document.getElementById('prReviewEmptyState');
         this.groupListEl = document.getElementById('prGroupList');
         this.deliverySummaryEl = document.getElementById('prDeliverySummary');
@@ -100,6 +101,9 @@ export class ReviewPaneController {
         }
         if (this.writeFlagToggle) {
             this.writeFlagToggle.addEventListener('change', () => this._updateDeliverySummary());
+        }
+        if (this.trackChangesToggle) {
+            this.trackChangesToggle.addEventListener('change', () => this._updateDeliverySummary());
         }
         if (this.exportBtn) {
             this.exportBtn.addEventListener('click', () => this.handleExport());
@@ -187,13 +191,15 @@ export class ReviewPaneController {
         if (!this.deliverySummaryEl || !this.scanData) return;
         const groups = this.scanData.groups || [];
         const writeFlag = Boolean(this.writeFlagToggle && this.writeFlagToggle.checked);
+        const trackChanges = Boolean(this.trackChangesToggle && this.trackChangesToggle.checked);
         let activeGroups = 0;
         for (const g of groups) {
             if (this.excludedGroups.has(g.group_key)) continue;
             if (g.action_type === 'flag_review' && !writeFlag) continue;
             activeGroups += 1;
         }
-        this.deliverySummaryEl.textContent = `將套用 ${activeGroups} 組詞條規則產出校對後 Word（含原版面格式）`;
+        const modeNote = trackChanges ? '已啟用 Word 追蹤修訂' : '含原版面格式';
+        this.deliverySummaryEl.textContent = `將套用 ${activeGroups} 組詞條規則產出校對後 Word（${modeNote}）`;
     }
 
     renderGroups() {
@@ -405,8 +411,9 @@ export class ReviewPaneController {
     async handleExport() {
         if (!this.scanData || !this.exportBtn) return;
         const originalText = this.exportBtn.textContent || '下載校對後 Word';
+        const enableTrackChanges = Boolean(this.trackChangesToggle && this.trackChangesToggle.checked);
         this.exportBtn.disabled = true;
-        this.exportBtn.textContent = '產生乾淨版 Word 中…';
+        this.exportBtn.textContent = enableTrackChanges ? '產生追蹤修訂 Word 中…' : '產生乾淨版 Word 中…';
 
         try {
             const result = await exportDocument({
@@ -415,6 +422,7 @@ export class ReviewPaneController {
                 excluded_occurrence_ids: Array.from(this.excludedOccurrences),
                 conflict_resolutions: {},
                 write_flag_marker: Boolean(this.writeFlagToggle && this.writeFlagToggle.checked),
+                enable_track_changes: enableTrackChanges,
             });
 
             this.exportBtn.textContent = originalText;
@@ -432,7 +440,8 @@ export class ReviewPaneController {
             } else {
                 window.location.href = result.download_url;
             }
-            notify(`校對完成：共套用 ${result.applied_count} 處變更。`, 'success');
+            const trackNote = result.track_changes_enabled ? '（已寫入 Word 追蹤修訂）' : '';
+            notify(`校對完成：共套用 ${result.applied_count} 處變更${trackNote}。`, 'success');
         } catch (err) {
             this.exportBtn.textContent = originalText;
             this.exportBtn.disabled = false;

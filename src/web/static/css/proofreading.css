@@ -502,6 +502,22 @@
     background: var(--surface);
     box-shadow: var(--shadow-raised);
     display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+}
+
+.pr-track-changes-row {
+    width: 100%;
+    padding: 0.45rem 0.7rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+    box-sizing: border-box;
+}
+
+.pr-delivery-actions {
+    width: 100%;
+    display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
