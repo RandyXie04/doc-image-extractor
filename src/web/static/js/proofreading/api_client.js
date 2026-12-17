@@ -29,7 +29,15 @@ export async function fetchCategories() {
 }
 
 /**
- * @returns {Promise<{ source_mode: string, imported_categories: string[], imported_terms: number }>}
+ * @returns {Promise<{
+ *   source_mode: string,
+ *   imported_categories: string[],
+ *   skipped_categories: string[],
+ *   imported_terms: number,
+ *   skipped_rows: number,
+ *   conflict_count: number,
+ *   conflicts: Array<any>
+ * }>}
  */
 export async function rescanDictionaries() {
     const res = await fetch('/api/proofreading/dictionaries/rescan', { method: 'POST' });

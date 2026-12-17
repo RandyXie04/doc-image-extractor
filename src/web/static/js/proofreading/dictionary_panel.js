@@ -19,6 +19,7 @@ import {
     updateTerm,
 } from './api_client.js';
 
+/** @type {Record<string, string>} */
 const ACTION_BADGE = {
     replace: '替換',
     flag_review: '人工覆核',
@@ -26,12 +27,19 @@ const ACTION_BADGE = {
 };
 
 /**
+ * @typedef {Window & typeof globalThis & {
+ *   toolbox?: { escape?: (v: unknown) => string, notify?: (msg: string, kind?: string) => void }
+ * }} ProofreadingWindow
+ */
+
+/**
  * @param {unknown} value
  * @returns {string}
  */
 function esc(value) {
-    if (window.toolbox && typeof window.toolbox.escape === 'function') {
-        return window.toolbox.escape(value);
+    const win = /** @type {ProofreadingWindow} */ (window);
+    if (win.toolbox && typeof win.toolbox.escape === 'function') {
+        return win.toolbox.escape(value);
     }
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -45,8 +53,9 @@ function esc(value) {
  * @param {'info'|'success'|'warning'|'error'} [kind]
  */
 function notify(msg, kind = 'info') {
-    if (window.toolbox && typeof window.toolbox.notify === 'function') {
-        window.toolbox.notify(msg, kind);
+    const win = /** @type {ProofreadingWindow} */ (window);
+    if (win.toolbox && typeof win.toolbox.notify === 'function') {
+        win.toolbox.notify(msg, kind);
     }
 }
 
@@ -469,13 +478,16 @@ export class DictionaryPanelController {
                     ? `${esc(item.source_term)} (覆核提醒)`
                     : `${esc(item.source_term)} → ${esc(item.target_term)}`;
                 const noteHtml = item.note ? `<div class="pr-dict-note">${esc(item.note)}</div>` : '';
+                /** @type {string} */
+                const actionKey = String(item.action_type || '');
+                const actionLabel = ACTION_BADGE[actionKey] || actionKey;
                 li.innerHTML = `
                     <div class="pr-dict-item-top">
                         <span class="pr-dict-pair">${pairText}</span>
                         <span class="pr-badge">${esc(item.category_name)}</span>
                     </div>
                     <div class="pr-badges" style="margin-bottom: 0.2rem;">
-                        <span class="pr-badge">${esc(ACTION_BADGE[item.action_type] || item.action_type)}</span>
+                        <span class="pr-badge">${esc(actionLabel)}</span>
                         <span class="pr-badge">比對鍵：${esc(item.normalized_key)}</span>
                     </div>
                     ${noteHtml}

@@ -10,7 +10,15 @@ import { fetchCategories, scanDocument } from './api_client.js';
 import { DictionaryPanelController } from './dictionary_panel.js';
 import { ReviewPaneController } from './review_pane.js';
 
+/**
+ * @typedef {Window & typeof globalThis & {
+ *   toolbox?: { notify?: (msg: string, kind?: string) => void },
+ *   checkUploadFileSize?: (file: File) => boolean
+ * }} ProofreadingIndexWindow
+ */
+
 document.addEventListener('DOMContentLoaded', async () => {
+    const win = /** @type {ProofreadingIndexWindow} */ (window);
     const dropZone = document.getElementById('prDropZone');
     const fileInput = /** @type {HTMLInputElement | null} */ (document.getElementById('prFileInput'));
     const selectedFileChip = document.getElementById('prSelectedFileChip');
@@ -55,12 +63,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     function selectLocalFile(file) {
         if (!file) return;
         if (!file.name.toLowerCase().endsWith('.docx')) {
-            if (window.toolbox && typeof window.toolbox.notify === 'function') {
-                window.toolbox.notify('校對工作台僅支援 .docx Word 檔案。', 'warning');
+            if (win.toolbox && typeof win.toolbox.notify === 'function') {
+                win.toolbox.notify('校對工作台僅支援 .docx Word 檔案。', 'warning');
             }
             return;
         }
-        if (typeof window.checkUploadFileSize === 'function' && !window.checkUploadFileSize(file)) {
+        if (typeof win.checkUploadFileSize === 'function' && !win.checkUploadFileSize(file)) {
             return;
         }
         selectedFile = file;
@@ -134,8 +142,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     async function runScan(options = {}) {
         if (!selectedFile && !activeOcrStem) {
             setStatus('請先上傳 .docx 檔案，或由「全自動整稿」一鍵帶入。');
-            if (window.toolbox && typeof window.toolbox.notify === 'function') {
-                window.toolbox.notify('請先選擇要校對的 Word 檔案 (.docx)。', 'warning');
+            if (win.toolbox && typeof win.toolbox.notify === 'function') {
+                win.toolbox.notify('請先選擇要校對的 Word 檔案 (.docx)。', 'warning');
             }
             return;
         }
@@ -158,8 +166,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
             setStatus(`掃描失敗：${msg}`);
-            if (window.toolbox && typeof window.toolbox.notify === 'function') {
-                window.toolbox.notify(msg, 'error');
+            if (win.toolbox && typeof win.toolbox.notify === 'function') {
+                win.toolbox.notify(msg, 'error');
             }
         } finally {
             if (scanBtn) scanBtn.disabled = false;
@@ -185,11 +193,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             e.preventDefault();
             dropZone.classList.remove('dragover');
             const files = e.dataTransfer && e.dataTransfer.files;
-            if (files && files.length > 0) selectLocalFile(files[0]);
+            const dropped = files && files.length > 0 ? (files[0] ?? null) : null;
+            if (dropped) selectLocalFile(dropped);
         });
         fileInput.addEventListener('change', () => {
-            if (fileInput.files && fileInput.files.length > 0) {
-                selectLocalFile(fileInput.files[0]);
+            const chosen = fileInput.files && fileInput.files.length > 0 ? (fileInput.files[0] ?? null) : null;
+            if (chosen) {
+                selectLocalFile(chosen);
             }
         });
     }

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import os
 import re
 import threading
@@ -348,23 +349,30 @@ class DictionaryStore:
         with self.db.connection() as conn:
             for idx in range(0, len(unique_keys), chunk_size):
                 batch = unique_keys[idx : idx + chunk_size]
-                placeholders = ",".join("?" for _ in batch)
-                params: List[object] = list(batch)
-                exclude_sql = ""
+                batch_json = json.dumps(batch, ensure_ascii=False)
                 if exclude_category_name:
-                    exclude_sql = " AND c.name != ?"
-                    params.append(exclude_category_name)
-
-                rows = conn.execute(
-                    f"""
-                    SELECT t.normalized_key, c.name AS category_name, t.target_term
-                    FROM glossary_terms t
-                    JOIN glossary_categories c ON c.id = t.category_id
-                    WHERE t.normalized_key IN ({placeholders}) {exclude_sql}
-                    ORDER BY c.priority DESC, t.id ASC
-                    """,
-                    params,
-                ).fetchall()
+                    rows = conn.execute(
+                        """
+                        SELECT t.normalized_key, c.name AS category_name, t.target_term
+                        FROM glossary_terms t
+                        JOIN glossary_categories c ON c.id = t.category_id
+                        WHERE t.normalized_key IN (SELECT value FROM json_each(?))
+                          AND c.name != ?
+                        ORDER BY c.priority DESC, t.id ASC
+                        """,
+                        (batch_json, exclude_category_name),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT t.normalized_key, c.name AS category_name, t.target_term
+                        FROM glossary_terms t
+                        JOIN glossary_categories c ON c.id = t.category_id
+                        WHERE t.normalized_key IN (SELECT value FROM json_each(?))
+                        ORDER BY c.priority DESC, t.id ASC
+                        """,
+                        (batch_json,),
+                    ).fetchall()
                 for r in rows:
                     key = str(r["normalized_key"])
                     if key not in conflicts:
@@ -653,37 +661,32 @@ class DictionaryStore:
         offset: int = 0,
     ) -> Tuple[int, List[GlossaryTermRecord]]:
         """Read-only parameterized search across all categories or one category."""
-        clauses: List[str] = []
-        params: List[object] = []
-
         q_clean = query.strip()
-        if q_clean:
-            pattern = f"%{_escape_like(q_clean)}%"
-            clauses.append(
-                "(t.source_term LIKE ? ESCAPE '\\' "
-                "OR t.normalized_key LIKE ? ESCAPE '\\' "
-                "OR t.target_term LIKE ? ESCAPE '\\' "
-                "OR t.note LIKE ? ESCAPE '\\')"
-            )
-            params.extend([pattern, pattern, pattern, pattern])
+        pattern = f"%{_escape_like(q_clean)}%" if q_clean else ""
+        cat_clean = (category_id or "").strip() or None
 
-        if category_id:
-            clauses.append("t.category_id = ?")
-            params.append(category_id)
-
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         safe_limit = max(1, min(int(limit), 200))
         safe_offset = max(0, int(offset))
 
         with self.db.connection() as conn:
             count_row = conn.execute(
-                f"SELECT COUNT(*) AS cnt FROM glossary_terms t {where_sql}",
-                params,
+                """
+                SELECT COUNT(*) AS cnt
+                FROM glossary_terms t
+                WHERE (? = '' OR (
+                    t.source_term LIKE ? ESCAPE '\\'
+                    OR t.normalized_key LIKE ? ESCAPE '\\'
+                    OR t.target_term LIKE ? ESCAPE '\\'
+                    OR t.note LIKE ? ESCAPE '\\'
+                ))
+                  AND (? IS NULL OR t.category_id = ?)
+                """,
+                (q_clean, pattern, pattern, pattern, pattern, cat_clean, cat_clean),
             ).fetchone()
             total = int(count_row["cnt"]) if count_row is not None else 0
 
             rows = conn.execute(
-                f"""
+                """
                 SELECT
                     t.id,
                     t.category_id,
@@ -697,11 +700,27 @@ class DictionaryStore:
                     t.updated_at
                 FROM glossary_terms t
                 JOIN glossary_categories c ON c.id = t.category_id
-                {where_sql}
+                WHERE (? = '' OR (
+                    t.source_term LIKE ? ESCAPE '\\'
+                    OR t.normalized_key LIKE ? ESCAPE '\\'
+                    OR t.target_term LIKE ? ESCAPE '\\'
+                    OR t.note LIKE ? ESCAPE '\\'
+                ))
+                  AND (? IS NULL OR t.category_id = ?)
                 ORDER BY c.priority DESC, LENGTH(t.source_term) DESC, t.id ASC
                 LIMIT ? OFFSET ?
                 """,
-                [*params, safe_limit, safe_offset],
+                (
+                    q_clean,
+                    pattern,
+                    pattern,
+                    pattern,
+                    pattern,
+                    cat_clean,
+                    cat_clean,
+                    safe_limit,
+                    safe_offset,
+                ),
             ).fetchall()
 
         items = [
@@ -735,10 +754,10 @@ class DictionaryStore:
         if not unique_cat_ids:
             return {}
 
-        placeholders = ",".join("?" for _ in unique_cat_ids)
+        cat_ids_json = json.dumps(unique_cat_ids, ensure_ascii=False)
         with self.db.connection() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT
                     t.category_id,
                     c.name AS category_name,
@@ -750,9 +769,9 @@ class DictionaryStore:
                     t.note
                 FROM glossary_terms t
                 JOIN glossary_categories c ON c.id = t.category_id
-                WHERE t.category_id IN ({placeholders})
+                WHERE t.category_id IN (SELECT value FROM json_each(?))
                 """,
-                unique_cat_ids,
+                (cat_ids_json,),
             ).fetchall()
 
         candidates_by_key: Dict[str, List[ConflictCandidate]] = {}
@@ -890,26 +909,23 @@ class DictionaryStore:
         if not cleaned:
             return ("", [])
         norm_key = normalize_term_key(cleaned)
-        params: List[object] = [cleaned, norm_key]
-        exclude_sql = ""
-        if exclude_term_id is not None:
-            exclude_sql = " AND t.id != ?"
-            params.append(int(exclude_term_id))
+        excl_id = int(exclude_term_id) if exclude_term_id is not None else None
 
         with self.db.connection() as conn:
             rows = conn.execute(
-                f"""
+                """
                 SELECT
                     t.id, t.category_id, c.name AS category_name,
                     t.source_term, t.normalized_key, t.target_term,
                     t.action_type, t.note, t.updated_by_label, t.updated_at
                 FROM glossary_terms t
                 JOIN glossary_categories c ON c.id = t.category_id
-                WHERE (t.source_term = ? OR t.normalized_key = ?){exclude_sql}
+                WHERE (t.source_term = ? OR t.normalized_key = ?)
+                  AND (? IS NULL OR t.id != ?)
                 ORDER BY c.priority DESC, t.id ASC
                 LIMIT 20
                 """,
-                params,
+                (cleaned, norm_key, excl_id, excl_id),
             ).fetchall()
         return (norm_key, [self._row_to_term_record(r) for r in rows])
 
@@ -949,7 +965,9 @@ class DictionaryStore:
     def resolve_backup_target(self) -> Tuple[Path, BackupMode, bool]:
         """Resolve one-way CSV backup folder (NAS when configured, else local fallback)."""
         if self._backup_dir_override is not None:
-            mode: BackupMode = self._backup_mode_override or "nas"
+            mode: BackupMode = (
+                self._backup_mode_override if self._backup_mode_override is not None else "nas"
+            )
             return (self._backup_dir_override, mode, mode == "nas")
         env_nas_backup = CFG.proofreading_nas_backup_dir.strip()
         if env_nas_backup:

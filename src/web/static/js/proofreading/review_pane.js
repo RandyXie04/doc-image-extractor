@@ -9,12 +9,14 @@
 
 import { exportDocument, fetchOccurrences } from './api_client.js';
 
+/** @type {Record<string, string>} */
 const ACTION_LABEL = {
     replace: '自動替換',
     flag_review: '人工覆核提醒',
     replace_and_flag: '領域建議替換',
 };
 
+/** @type {Record<string, string>} */
 const PART_LABEL = {
     body: '內文',
     footnote: '註腳',
@@ -22,12 +24,23 @@ const PART_LABEL = {
 };
 
 /**
+ * @typedef {Window & typeof globalThis & {
+ *   toolbox?: {
+ *     escape?: (v: unknown) => string,
+ *     notify?: (msg: string, kind?: string) => void,
+ *     nativeSave?: (opts: any) => Promise<void>
+ *   }
+ * }} ProofreadingReviewWindow
+ */
+
+/**
  * @param {unknown} value
  * @returns {string}
  */
 function esc(value) {
-    if (window.toolbox && typeof window.toolbox.escape === 'function') {
-        return window.toolbox.escape(value);
+    const win = /** @type {ProofreadingReviewWindow} */ (window);
+    if (win.toolbox && typeof win.toolbox.escape === 'function') {
+        return win.toolbox.escape(value);
     }
     return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -41,8 +54,9 @@ function esc(value) {
  * @param {'info'|'success'|'warning'|'error'} [kind]
  */
 function notify(message, kind = 'info') {
-    if (window.toolbox && typeof window.toolbox.notify === 'function') {
-        window.toolbox.notify(message, kind);
+    const win = /** @type {ProofreadingReviewWindow} */ (window);
+    if (win.toolbox && typeof win.toolbox.notify === 'function') {
+        win.toolbox.notify(message, kind);
     }
 }
 
@@ -166,8 +180,8 @@ export class ReviewPaneController {
 
     _renderStats() {
         if (!this.statsBar || !this.scanData) return;
-        const groups = this.scanData.groups || [];
-        const reviewCount = groups.filter((g) => g.action_type !== 'replace').length;
+        const groups = /** @type {Array<any>} */ (this.scanData.groups || []);
+        const reviewCount = groups.filter((/** @type {any} */ g) => g.action_type !== 'replace').length;
         const replaceCount = groups.length - reviewCount;
 
         this.statsBar.innerHTML = `
@@ -178,9 +192,10 @@ export class ReviewPaneController {
     }
 
     _renderTabs() {
-        if (!this.tabsEl || !this.scanData) return;
-        const groups = this.scanData.groups || [];
-        const reviewCount = groups.filter((g) => g.action_type !== 'replace').length;
+        const tabsEl = this.tabsEl;
+        if (!tabsEl || !this.scanData) return;
+        const groups = /** @type {Array<any>} */ (this.scanData.groups || []);
+        const reviewCount = groups.filter((/** @type {any} */ g) => g.action_type !== 'replace').length;
         const replaceCount = groups.length - reviewCount;
 
         /** @type {Array<{ id: 'review' | 'replace' | 'all', label: string }>} */
@@ -190,7 +205,7 @@ export class ReviewPaneController {
             { id: 'all', label: `全部 (${groups.length})` },
         ];
 
-        this.tabsEl.innerHTML = '';
+        tabsEl.innerHTML = '';
         defs.forEach((def) => {
             const btn = document.createElement('button');
             btn.type = 'button';
@@ -203,7 +218,7 @@ export class ReviewPaneController {
                 this._renderTabs();
                 this.renderGroups();
             });
-            this.tabsEl.appendChild(btn);
+            tabsEl.appendChild(btn);
         });
     }
 
@@ -223,18 +238,19 @@ export class ReviewPaneController {
     }
 
     renderGroups() {
-        if (!this.groupListEl || !this.scanData) return;
-        const allGroups = this.scanData.groups || [];
+        const groupListEl = this.groupListEl;
+        if (!groupListEl || !this.scanData) return;
+        const allGroups = /** @type {Array<any>} */ (this.scanData.groups || []);
         const filterText = (this.filterInput ? this.filterInput.value : '').trim().toLowerCase();
 
-        const byTab = allGroups.filter((g) => {
+        const byTab = allGroups.filter((/** @type {any} */ g) => {
             if (this.activeTab === 'review') return g.action_type !== 'replace';
             if (this.activeTab === 'replace') return g.action_type === 'replace';
             return true;
         });
 
         const filtered = filterText
-            ? byTab.filter((g) =>
+            ? byTab.filter((/** @type {any} */ g) =>
                 String(g.group_key).toLowerCase().includes(filterText)
                 || String(g.target_term).toLowerCase().includes(filterText)
                 || String(g.category_name).toLowerCase().includes(filterText)
@@ -246,19 +262,20 @@ export class ReviewPaneController {
         }
 
         if (filtered.length === 0) {
-            this.groupListEl.innerHTML = allGroups.length > 0
+            groupListEl.innerHTML = allGroups.length > 0
                 ? '<div class="hint">此分類頁籤或篩選關鍵字目前無符合的命中詞條。</div>'
                 : '';
             return;
         }
 
-        this.groupListEl.innerHTML = '';
-        filtered.forEach((group, idx) => {
+        groupListEl.innerHTML = '';
+        filtered.forEach((/** @type {any} */ group, /** @type {number} */ idx) => {
             const card = document.createElement('article');
             const isExcluded = this.excludedGroups.has(group.group_key);
             card.className = 'pr-group-card' + (isExcluded ? ' is-excluded' : '');
 
-            const actionLabel = ACTION_LABEL[group.action_type] || group.action_type;
+            const actionKey = String(group.action_type || '');
+            const actionLabel = ACTION_LABEL[actionKey] || actionKey;
             const head = document.createElement('div');
             head.className = 'pr-group-head';
 
@@ -319,7 +336,7 @@ export class ReviewPaneController {
             });
 
             card.appendChild(details);
-            this.groupListEl.appendChild(card);
+            groupListEl.appendChild(card);
         });
     }
 
@@ -400,7 +417,8 @@ export class ReviewPaneController {
                 }
             });
 
-            const partText = PART_LABEL[occ.part] || occ.part;
+            const partKey = String(occ.part || '');
+            const partText = PART_LABEL[partKey] || partKey;
             const span = document.createElement('span');
             span.innerHTML = `
                 <span class="pr-occ-meta">${esc(partText)} #${Number(occ.para_idx) + 1}</span>
@@ -448,8 +466,9 @@ export class ReviewPaneController {
             this.exportBtn.textContent = originalText;
             this.exportBtn.disabled = false;
 
-            if (window.toolbox && typeof window.toolbox.nativeSave === 'function') {
-                await window.toolbox.nativeSave({
+            const win = /** @type {ProofreadingReviewWindow} */ (window);
+            if (win.toolbox && typeof win.toolbox.nativeSave === 'function') {
+                await win.toolbox.nativeSave({
                     sourcePath: result.source_path,
                     filename: result.filename,
                     button: this.exportBtn,
