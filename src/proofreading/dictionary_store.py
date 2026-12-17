@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Sequence, Tuple
 
@@ -29,6 +32,19 @@ from config import CFG, PATHS
 from src.utils.app_db import AppDatabase, get_app_db
 
 ActionType = Literal["replace", "flag_review", "replace_and_flag"]
+BackupMode = Literal["nas", "local_backup"]
+
+
+class TermNotFoundError(LookupError):
+    """Raised when a target glossary term or category does not exist."""
+
+
+class DuplicateTermError(ValueError):
+    """Raised when attempting to insert/update a duplicate normalized_key in the same category."""
+
+    def __init__(self, message: str, existing_term: "GlossaryTermRecord") -> None:
+        super().__init__(message)
+        self.existing_term = existing_term
 
 DEFAULT_UNIFIED_CATEGORY = "統一用字表"
 FLAG_REVIEW_CATEGORY = "人工覆核提醒"
@@ -170,6 +186,42 @@ class SeedImportReport:
 
 
 @dataclass(frozen=True)
+class CrossCategoryWarning:
+    term_id: int
+    category_id: str
+    category_name: str
+    source_term: str
+    target_term: str
+    action_type: ActionType
+
+
+@dataclass(frozen=True)
+class TermMutationResult:
+    term: GlossaryTermRecord
+    cross_category_warnings: List[CrossCategoryWarning]
+    backup_mode: BackupMode
+    nas_sync_status: str
+
+
+@dataclass(frozen=True)
+class TermDeleteResult:
+    deleted_term_id: int
+    category_id: str
+    backup_mode: BackupMode
+    nas_sync_status: str
+
+
+@dataclass(frozen=True)
+class BackupStatusSummary:
+    backup_mode: BackupMode
+    nas_configured: bool
+    pending_categories: List[str]
+    synced_categories: List[str]
+    last_exported_at: Optional[str] = None
+    last_error: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class _PreparedTermRow:
     category_name: str
     source_term: str
@@ -187,11 +239,20 @@ class DictionaryStore:
         db: Optional[AppDatabase] = None,
         seed_dir: Optional[Path] = None,
         nas_dir: Optional[Path] = None,
+        backup_dir: Optional[Path] = None,
+        backup_mode_override: Optional[BackupMode] = None,
     ) -> None:
         self.db = db if db is not None else get_app_db()
         self._seed_dir = Path(seed_dir) if seed_dir is not None else PATHS.seed_dictionaries_dir
         self._nas_dir_override = Path(nas_dir) if nas_dir is not None else None
+        self._backup_dir_override = Path(backup_dir) if backup_dir is not None else None
+        self._backup_mode_override = backup_mode_override
         self._seed_lock = threading.RLock()
+        self._backup_cond = threading.Condition()
+        self._backup_queue: List[str] = []
+        self._backup_in_flight = False
+        self._backup_worker: Optional[threading.Thread] = None
+        self._last_backup_error: Optional[str] = None
 
     def resolve_seed_dir(self) -> Tuple[Path, str]:
         """Resolve NAS seed folder when configured and reachable; otherwise fall back to local seed_csv."""
@@ -750,6 +811,530 @@ class DictionaryStore:
             )
 
         return active_rules
+
+    @staticmethod
+    def _row_to_term_record(r: object) -> GlossaryTermRecord:
+        row: Dict[str, object] = dict(r)  # type: ignore[arg-type]
+        return GlossaryTermRecord(
+            id=int(row["id"]),  # type: ignore[arg-type]
+            category_id=str(row["category_id"]),
+            category_name=str(row["category_name"]),
+            source_term=str(row["source_term"]),
+            normalized_key=str(row["normalized_key"]),
+            target_term=str(row["target_term"]),
+            action_type=row["action_type"],  # type: ignore[arg-type]
+            note=str(row["note"]),
+            updated_by_label=str(row["updated_by_label"]),
+            updated_at=str(row["updated_at"]),
+        )
+
+    @staticmethod
+    def _normalize_crud_inputs(
+        source_term: str,
+        target_term: str,
+        action_type: ActionType,
+        note: str,
+    ) -> Tuple[str, str, str, ActionType, str]:
+        if action_type not in ("replace", "flag_review", "replace_and_flag"):
+            raise ValueError(f"不支援的詞條動作類型: {action_type!r}")
+        src = source_term.strip()
+        raw_dst = target_term.strip()
+        clean_note = note.strip()
+        if not src or not raw_dst:
+            raise ValueError("待修正字詞與標準用字不可為空白。")
+
+        resolved_action: ActionType = action_type
+        clean_dst = raw_dst
+        if raw_dst.startswith("▼"):
+            clean_dst = raw_dst.lstrip("▼").strip()
+            if not clean_dst:
+                raise ValueError("標準用字不可僅包含「▼」符號。")
+            if resolved_action == "replace":
+                norm_preview = normalize_term_key(src)
+                resolved_action = (
+                    "flag_review" if (src == clean_dst or norm_preview == clean_dst) else "replace_and_flag"
+                )
+
+        if resolved_action != "flag_review" and src == clean_dst:
+            raise ValueError("待修正字詞與標準用字不可相同（除非為「人工覆核 ▼」提醒詞條）。")
+
+        norm_key = normalize_term_key(src)
+        if not norm_key:
+            raise ValueError("待修正字詞正規化後不可為空白。")
+        return (src, norm_key, clean_dst, resolved_action, clean_note)
+
+    def _query_term_by_id(self, term_id: int) -> Optional[GlossaryTermRecord]:
+        with self.db.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    t.id, t.category_id, c.name AS category_name,
+                    t.source_term, t.normalized_key, t.target_term,
+                    t.action_type, t.note, t.updated_by_label, t.updated_at
+                FROM glossary_terms t
+                JOIN glossary_categories c ON c.id = t.category_id
+                WHERE t.id = ?
+                """,
+                (int(term_id),),
+            ).fetchone()
+        return self._row_to_term_record(row) if row is not None else None
+
+    def check_duplicates(
+        self,
+        source_term: str,
+        *,
+        exclude_term_id: Optional[int] = None,
+    ) -> Tuple[str, List[GlossaryTermRecord]]:
+        """Check across all categories for matching `source_term` or OpenCC `normalized_key`."""
+        cleaned = source_term.strip()
+        if not cleaned:
+            return ("", [])
+        norm_key = normalize_term_key(cleaned)
+        params: List[object] = [cleaned, norm_key]
+        exclude_sql = ""
+        if exclude_term_id is not None:
+            exclude_sql = " AND t.id != ?"
+            params.append(int(exclude_term_id))
+
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    t.id, t.category_id, c.name AS category_name,
+                    t.source_term, t.normalized_key, t.target_term,
+                    t.action_type, t.note, t.updated_by_label, t.updated_at
+                FROM glossary_terms t
+                JOIN glossary_categories c ON c.id = t.category_id
+                WHERE (t.source_term = ? OR t.normalized_key = ?){exclude_sql}
+                ORDER BY c.priority DESC, t.id ASC
+                LIMIT 20
+                """,
+                params,
+            ).fetchall()
+        return (norm_key, [self._row_to_term_record(r) for r in rows])
+
+    def _find_cross_category_warnings(
+        self,
+        category_id: str,
+        source_term: str,
+        normalized_key: str,
+    ) -> List[CrossCategoryWarning]:
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    t.id, t.category_id, c.name AS category_name,
+                    t.source_term, t.target_term, t.action_type
+                FROM glossary_terms t
+                JOIN glossary_categories c ON c.id = t.category_id
+                WHERE t.category_id != ?
+                  AND (t.normalized_key = ? OR t.source_term = ?)
+                ORDER BY c.priority DESC, t.id ASC
+                LIMIT 20
+                """,
+                (category_id, normalized_key, source_term),
+            ).fetchall()
+        return [
+            CrossCategoryWarning(
+                term_id=int(r["id"]),
+                category_id=str(r["category_id"]),
+                category_name=str(r["category_name"]),
+                source_term=str(r["source_term"]),
+                target_term=str(r["target_term"]),
+                action_type=r["action_type"],  # type: ignore[arg-type]
+            )
+            for r in rows
+        ]
+
+    def resolve_backup_target(self) -> Tuple[Path, BackupMode, bool]:
+        """Resolve one-way CSV backup folder (NAS when configured, else local fallback)."""
+        if self._backup_dir_override is not None:
+            mode: BackupMode = self._backup_mode_override or "nas"
+            return (self._backup_dir_override, mode, mode == "nas")
+        env_nas_backup = CFG.proofreading_nas_backup_dir.strip()
+        if env_nas_backup:
+            return (Path(env_nas_backup), "nas", True)
+        return (PATHS.dictionary_backups_dir, "local_backup", False)
+
+    @staticmethod
+    def _safe_backup_csv_name(category_name: str, fallback_id: str) -> str:
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", category_name).strip(" ._")
+        return f"{cleaned or fallback_id}.csv"
+
+    def export_category_backup_now(self, category_id: str) -> Literal["synced", "pending"]:
+        """
+        Atomically export one category as a `UTF-8-BOM` CSV to NAS or local fallback.
+        Never raises on offline NAS or Windows file locks (`WinError 32`); marks `pending`.
+        """
+        with self.db.connection() as conn:
+            cat_row = conn.execute(
+                "SELECT id, name FROM glossary_categories WHERE id = ?",
+                (category_id,),
+            ).fetchone()
+            if cat_row is None:
+                return "synced"
+            cat_name = str(cat_row["name"])
+            rows = conn.execute(
+                """
+                SELECT source_term, target_term, action_type, note, updated_by_label, updated_at
+                FROM glossary_terms
+                WHERE category_id = ?
+                ORDER BY LENGTH(source_term) DESC, id ASC
+                """,
+                (category_id,),
+            ).fetchall()
+
+        target_dir, backup_mode, _ = self.resolve_backup_target()
+        final_csv = target_dir / self._safe_backup_csv_name(cat_name, category_id)
+        tmp_csv = target_dir / f".{final_csv.stem}.{uuid.uuid4().hex}.tmp"
+
+        try:
+            if backup_mode == "local_backup":
+                target_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                if not target_dir.exists() or not target_dir.is_dir():
+                    raise OSError(f"NAS 備份目錄尚未連線或不存在: {target_dir.name}")
+
+            buf = io.StringIO()
+            writer = csv.writer(buf, lineterminator="\r\n")
+            writer.writerow(["待修正字詞", "社內標準用字", "備註", "最後修改人", "最後更新時間"])
+            for r in rows:
+                act = str(r["action_type"])
+                raw_target = str(r["target_term"])
+                display_target = (
+                    f"▼{raw_target}" if act in ("flag_review", "replace_and_flag") else raw_target
+                )
+                writer.writerow([
+                    str(r["source_term"]),
+                    display_target,
+                    str(r["note"]),
+                    str(r["updated_by_label"]),
+                    str(r["updated_at"]),
+                ])
+
+            tmp_csv.write_bytes(buf.getvalue().encode("utf-8-sig"))
+            os.replace(tmp_csv, final_csv)
+        except OSError as exc:
+            if tmp_csv.exists():
+                try:
+                    tmp_csv.unlink()
+                except OSError:
+                    pass
+            with self.db.transaction() as conn:
+                conn.execute(
+                    "UPDATE glossary_categories SET nas_sync_status = 'pending' WHERE id = ?",
+                    (category_id,),
+                )
+            with self._backup_cond:
+                self._last_backup_error = str(exc)
+            return "pending"
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE glossary_categories
+                SET nas_sync_status = 'synced', last_exported_at = ?
+                WHERE id = ?
+                """,
+                (now_iso, category_id),
+            )
+        with self._backup_cond:
+            self._last_backup_error = None
+        return "synced"
+
+    def _backup_worker_loop(self) -> None:
+        while True:
+            with self._backup_cond:
+                while not self._backup_queue:
+                    self._backup_in_flight = False
+                    self._backup_cond.notify_all()
+                    self._backup_cond.wait()
+                self._backup_in_flight = True
+                next_cat_id = self._backup_queue.pop(0)
+
+            try:
+                status = self.export_category_backup_now(next_cat_id)
+                if status == "synced":
+                    # Retry any other pending categories while backup target is reachable
+                    with self.db.connection() as conn:
+                        other_pending = [
+                            str(r["id"])
+                            for r in conn.execute(
+                                "SELECT id FROM glossary_categories WHERE nas_sync_status != 'synced' AND id != ?",
+                                (next_cat_id,),
+                            ).fetchall()
+                        ]
+                    for pending_id in other_pending:
+                        self.export_category_backup_now(pending_id)
+            except Exception as exc:
+                with self._backup_cond:
+                    self._last_backup_error = str(exc)
+
+    def schedule_category_backup(self, category_id: str) -> None:
+        """Mark category `pending` and enqueue a non-blocking single-worker CSV export."""
+        with self.db.transaction() as conn:
+            conn.execute(
+                "UPDATE glossary_categories SET nas_sync_status = 'pending' WHERE id = ?",
+                (category_id,),
+            )
+        with self._backup_cond:
+            if category_id not in self._backup_queue:
+                self._backup_queue.append(category_id)
+            if self._backup_worker is None or not self._backup_worker.is_alive():
+                self._backup_worker = threading.Thread(
+                    target=self._backup_worker_loop,
+                    name="GlossaryCsvBackupWorker",
+                    daemon=True,
+                )
+                self._backup_worker.start()
+            self._backup_cond.notify_all()
+
+    def wait_for_backups(self, timeout: float = 5.0) -> bool:
+        """Block until the background CSV backup worker finishes queued exports."""
+        deadline = time.monotonic() + max(0.0, timeout)
+        with self._backup_cond:
+            while self._backup_queue or self._backup_in_flight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._backup_cond.wait(timeout=remaining)
+            return True
+
+    def get_backup_status(self) -> BackupStatusSummary:
+        """Return aggregate CSV backup sync status without exposing host filesystem paths."""
+        _, backup_mode, nas_configured = self.resolve_backup_target()
+        with self.db.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT name, nas_sync_status, last_exported_at
+                FROM glossary_categories
+                ORDER BY priority ASC, name ASC
+                """
+            ).fetchall()
+        pending = [str(r["name"]) for r in rows if str(r["nas_sync_status"]) != "synced"]
+        synced = [str(r["name"]) for r in rows if str(r["nas_sync_status"]) == "synced"]
+        timestamps = [str(r["last_exported_at"]) for r in rows if r["last_exported_at"]]
+        last_exported = max(timestamps) if timestamps else None
+        with self._backup_cond:
+            last_err = self._last_backup_error
+        return BackupStatusSummary(
+            backup_mode=backup_mode,
+            nas_configured=nas_configured,
+            pending_categories=pending,
+            synced_categories=synced,
+            last_exported_at=last_exported,
+            last_error=last_err,
+        )
+
+    def sync_pending_backups(self, *, force_all: bool = False) -> BackupStatusSummary:
+        """Synchronously flush pending category CSV backups (or all categories when `force_all=True`)."""
+        with self.db.connection() as conn:
+            if force_all:
+                rows = conn.execute("SELECT id FROM glossary_categories").fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM glossary_categories WHERE nas_sync_status != 'synced'"
+                ).fetchall()
+        for r in rows:
+            self.export_category_backup_now(str(r["id"]))
+        return self.get_backup_status()
+
+    def create_term(
+        self,
+        category_id: str,
+        source_term: str,
+        target_term: str,
+        *,
+        action_type: ActionType = "replace",
+        note: str = "",
+        updated_by_label: str = "線上編輯",
+    ) -> TermMutationResult:
+        """Create a glossary term inside SQLite, blocking same-category duplicates while warning on cross-category overlaps."""
+        cat_clean = category_id.strip()
+        if not cat_clean:
+            raise ValueError("請選擇字庫分類。")
+        src, norm_key, clean_dst, resolved_action, clean_note = self._normalize_crud_inputs(
+            source_term, target_term, action_type, note
+        )
+        author_label = updated_by_label.strip() or "線上編輯"
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self.db.transaction() as conn:
+            cat_row = conn.execute(
+                "SELECT id FROM glossary_categories WHERE id = ?",
+                (cat_clean,),
+            ).fetchone()
+            if cat_row is None:
+                raise TermNotFoundError(f"找不到指定的字庫分類: {cat_clean}")
+
+            dup_row = conn.execute(
+                """
+                SELECT
+                    t.id, t.category_id, c.name AS category_name,
+                    t.source_term, t.normalized_key, t.target_term,
+                    t.action_type, t.note, t.updated_by_label, t.updated_at
+                FROM glossary_terms t
+                JOIN glossary_categories c ON c.id = t.category_id
+                WHERE t.category_id = ? AND t.normalized_key = ?
+                """,
+                (cat_clean, norm_key),
+            ).fetchone()
+            if dup_row is not None:
+                existing = self._row_to_term_record(dup_row)
+                raise DuplicateTermError(
+                    f"「{existing.category_name}」已存在相同比對詞條：{existing.source_term} → {existing.target_term}",
+                    existing_term=existing,
+                )
+
+            cur = conn.execute(
+                """
+                INSERT INTO glossary_terms
+                    (category_id, source_term, normalized_key, target_term,
+                     action_type, note, updated_by_label, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cat_clean,
+                    src,
+                    norm_key,
+                    clean_dst,
+                    resolved_action,
+                    clean_note,
+                    author_label,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+            if cur.lastrowid is None:
+                raise RuntimeError("寫入詞條失敗，未取得新詞條編號。")
+            new_id = int(cur.lastrowid)
+
+        created = self._query_term_by_id(new_id)
+        if created is None:
+            raise RuntimeError("新增詞條後讀取失敗。")
+        warnings = self._find_cross_category_warnings(cat_clean, src, norm_key)
+        self.schedule_category_backup(cat_clean)
+        _, backup_mode, _ = self.resolve_backup_target()
+        return TermMutationResult(
+            term=created,
+            cross_category_warnings=warnings,
+            backup_mode=backup_mode,
+            nas_sync_status="pending",
+        )
+
+    def update_term(
+        self,
+        term_id: int,
+        category_id: str,
+        source_term: str,
+        target_term: str,
+        *,
+        action_type: ActionType = "replace",
+        note: str = "",
+        updated_by_label: str = "線上編輯",
+    ) -> TermMutationResult:
+        """Update an existing glossary term inside SQLite and enqueue non-blocking CSV backup."""
+        cat_clean = category_id.strip()
+        if not cat_clean:
+            raise ValueError("請選擇字庫分類。")
+        src, norm_key, clean_dst, resolved_action, clean_note = self._normalize_crud_inputs(
+            source_term, target_term, action_type, note
+        )
+        author_label = updated_by_label.strip() or "線上編輯"
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        with self.db.transaction() as conn:
+            old_row = conn.execute(
+                "SELECT id, category_id FROM glossary_terms WHERE id = ?",
+                (int(term_id),),
+            ).fetchone()
+            if old_row is None:
+                raise TermNotFoundError(f"找不到詞條 #{term_id}，可能已被刪除。")
+            old_category_id = str(old_row["category_id"])
+
+            cat_row = conn.execute(
+                "SELECT id FROM glossary_categories WHERE id = ?",
+                (cat_clean,),
+            ).fetchone()
+            if cat_row is None:
+                raise TermNotFoundError(f"找不到指定的字庫分類: {cat_clean}")
+
+            dup_row = conn.execute(
+                """
+                SELECT
+                    t.id, t.category_id, c.name AS category_name,
+                    t.source_term, t.normalized_key, t.target_term,
+                    t.action_type, t.note, t.updated_by_label, t.updated_at
+                FROM glossary_terms t
+                JOIN glossary_categories c ON c.id = t.category_id
+                WHERE t.category_id = ? AND t.normalized_key = ? AND t.id != ?
+                """,
+                (cat_clean, norm_key, int(term_id)),
+            ).fetchone()
+            if dup_row is not None:
+                existing = self._row_to_term_record(dup_row)
+                raise DuplicateTermError(
+                    f"「{existing.category_name}」已存在相同比對詞條：{existing.source_term} → {existing.target_term}",
+                    existing_term=existing,
+                )
+
+            conn.execute(
+                """
+                UPDATE glossary_terms
+                SET category_id = ?, source_term = ?, normalized_key = ?,
+                    target_term = ?, action_type = ?, note = ?,
+                    updated_by_label = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    cat_clean,
+                    src,
+                    norm_key,
+                    clean_dst,
+                    resolved_action,
+                    clean_note,
+                    author_label,
+                    now_iso,
+                    int(term_id),
+                ),
+            )
+
+        updated = self._query_term_by_id(int(term_id))
+        if updated is None:
+            raise TermNotFoundError(f"更新後讀取詞條 #{term_id} 失敗。")
+        warnings = self._find_cross_category_warnings(cat_clean, src, norm_key)
+        self.schedule_category_backup(cat_clean)
+        if old_category_id != cat_clean:
+            self.schedule_category_backup(old_category_id)
+        _, backup_mode, _ = self.resolve_backup_target()
+        return TermMutationResult(
+            term=updated,
+            cross_category_warnings=warnings,
+            backup_mode=backup_mode,
+            nas_sync_status="pending",
+        )
+
+    def delete_term(self, term_id: int) -> TermDeleteResult:
+        """Delete a glossary term from SQLite and enqueue non-blocking CSV backup."""
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                "SELECT id, category_id FROM glossary_terms WHERE id = ?",
+                (int(term_id),),
+            ).fetchone()
+            if row is None:
+                raise TermNotFoundError(f"找不到詞條 #{term_id}，可能已被刪除。")
+            category_id = str(row["category_id"])
+            conn.execute("DELETE FROM glossary_terms WHERE id = ?", (int(term_id),))
+
+        self.schedule_category_backup(category_id)
+        _, backup_mode, _ = self.resolve_backup_target()
+        return TermDeleteResult(
+            deleted_term_id=int(term_id),
+            category_id=category_id,
+            backup_mode=backup_mode,
+            nas_sync_status="pending",
+        )
 
 
 _DICT_STORE_LOCK = threading.RLock()

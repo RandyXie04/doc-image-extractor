@@ -104,3 +104,72 @@ export async function exportDocument(payload) {
     });
     return parseJsonResponse(res);
 }
+
+/**
+ * @param {{ q: string, excludeTermId?: number | null }} options
+ * @returns {Promise<{ query: string, normalized_key: string, matches: Array<any> }>}
+ */
+export async function checkTermDuplicate({ q, excludeTermId = null }) {
+    const qs = new URLSearchParams({ q });
+    if (excludeTermId !== null && excludeTermId !== undefined) {
+        qs.set('exclude_term_id', String(excludeTermId));
+    }
+    const res = await fetch(`/api/proofreading/terms/check-duplicate?${qs.toString()}`);
+    return parseJsonResponse(res);
+}
+
+/**
+ * @param {{ category_id: string, source_term: string, target_term: string, action_type: string, note: string }} payload
+ * @returns {Promise<any>}
+ */
+export async function createTerm(payload) {
+    const res = await fetch('/api/proofreading/terms', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    return parseJsonResponse(res);
+}
+
+/**
+ * @param {number} termId
+ * @param {{ category_id: string, source_term: string, target_term: string, action_type: string, note: string }} payload
+ * @returns {Promise<any>}
+ */
+export async function updateTerm(termId, payload) {
+    const res = await fetch(`/api/proofreading/terms/${encodeURIComponent(String(termId))}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    return parseJsonResponse(res);
+}
+
+/**
+ * @param {number} termId
+ * @returns {Promise<{ deleted_term_id: number, category_id: string, backup_mode: string, nas_sync_status: string }>}
+ */
+export async function deleteTerm(termId) {
+    const res = await fetch(`/api/proofreading/terms/${encodeURIComponent(String(termId))}`, {
+        method: 'DELETE',
+    });
+    return parseJsonResponse(res);
+}
+
+/**
+ * @returns {Promise<{ backup_mode: string, nas_configured: boolean, pending_categories: string[], synced_categories: string[], last_exported_at?: string | null, last_error?: string | null }>}
+ */
+export async function fetchBackupStatus() {
+    const res = await fetch('/api/proofreading/backup/status');
+    return parseJsonResponse(res);
+}
+
+/**
+ * @param {boolean} [forceAll]
+ * @returns {Promise<{ backup_mode: string, nas_configured: boolean, pending_categories: string[], synced_categories: string[], last_exported_at?: string | null, last_error?: string | null }>}
+ */
+export async function syncBackups(forceAll = false) {
+    const qs = forceAll ? '?force_all=true' : '';
+    const res = await fetch(`/api/proofreading/backup/sync${qs}`, { method: 'POST' });
+    return parseJsonResponse(res);
+}

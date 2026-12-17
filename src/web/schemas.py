@@ -509,3 +509,67 @@ class ProofreadingExportResponse(StrictApiSchema):
     applied_count: int = Field(default=0, ge=0)
     flagged_count: int = Field(default=0, ge=0)
     track_changes_enabled: bool = False
+
+
+# ---------------------------------------------------------------------------
+# Stage 4B / P3: Dictionary Online CRUD & Fault-Tolerant Backup Contracts
+# ---------------------------------------------------------------------------
+
+class ProofreadingTermCreateRequest(StrictApiSchema):
+    category_id: str = Field(..., min_length=1)
+    source_term: str = Field(..., min_length=1)
+    target_term: str = Field(..., min_length=1)
+    action_type: Literal["replace", "flag_review", "replace_and_flag"] = "replace"
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+
+
+class ProofreadingTermUpdateRequest(StrictApiSchema):
+    category_id: str = Field(..., min_length=1)
+    source_term: str = Field(..., min_length=1)
+    target_term: str = Field(..., min_length=1)
+    action_type: Literal["replace", "flag_review", "replace_and_flag"] = "replace"
+    note: str = ""
+    updated_by_label: str = "線上編輯"
+
+
+class ProofreadingCrossCategoryWarning(StrictApiSchema):
+    term_id: int
+    category_id: str
+    category_name: str
+    source_term: str
+    target_term: str
+    action_type: Literal["replace", "flag_review", "replace_and_flag"]
+
+
+class ProofreadingTermMutationResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    term: ProofreadingTermItem
+    cross_category_warnings: List[ProofreadingCrossCategoryWarning] = Field(default_factory=list)
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_sync_status: str = "pending"
+
+
+class ProofreadingTermDeleteResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    deleted_term_id: int
+    category_id: str
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_sync_status: str = "pending"
+
+
+class ProofreadingDuplicateCheckResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    query: str
+    normalized_key: str
+    matches: List[ProofreadingTermItem] = Field(default_factory=list)
+
+
+class ProofreadingBackupStatusResponse(StrictApiSchema):
+    status: Literal["success"] = "success"
+    backup_mode: Literal["nas", "local_backup"] = "local_backup"
+    nas_configured: bool = False
+    pending_categories: List[str] = Field(default_factory=list)
+    synced_categories: List[str] = Field(default_factory=list)
+    last_exported_at: Optional[str] = None
+    last_error: Optional[str] = None

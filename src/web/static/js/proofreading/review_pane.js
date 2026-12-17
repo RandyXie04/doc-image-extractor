@@ -111,9 +111,20 @@ export class ReviewPaneController {
     }
 
     /**
-     * @param {any} scanData
+     * @returns {{ excludedGroups: string[], excludedOccurrences: string[] }}
      */
-    setScanResult(scanData) {
+    getExcludedState() {
+        return {
+            excludedGroups: Array.from(this.excludedGroups),
+            excludedOccurrences: Array.from(this.excludedOccurrences),
+        };
+    }
+
+    /**
+     * @param {any} scanData
+     * @param {{ excludedGroups?: string[], excludedOccurrences?: string[] } | null} [preservedExclusions]
+     */
+    setScanResult(scanData, preservedExclusions = null) {
         this.scanData = scanData;
         this.excludedGroups.clear();
         this.excludedOccurrences.clear();
@@ -123,15 +134,24 @@ export class ReviewPaneController {
         if (this.saveMountEl) this.saveMountEl.innerHTML = '';
 
         const groups = scanData.groups || [];
+        const prevGroupSet = new Set(preservedExclusions?.excludedGroups || []);
+        const prevOccSet = new Set(preservedExclusions?.excludedOccurrences || []);
         let reviewCount = 0;
         for (const g of groups) {
             if (g.action_type !== 'replace') {
                 reviewCount += 1;
             }
-            if (g.action_type === 'replace_and_flag') {
+            if (preservedExclusions) {
+                if (prevGroupSet.has(g.group_key)) {
+                    this.excludedGroups.add(g.group_key);
+                }
+            } else if (g.action_type === 'replace_and_flag') {
                 // Opt-in per book domain so technical/domain terms are not force-rewritten
                 this.excludedGroups.add(g.group_key);
             }
+        }
+        for (const coordId of prevOccSet) {
+            this.excludedOccurrences.add(coordId);
         }
         this.activeTab = reviewCount > 0 ? 'review' : 'replace';
 

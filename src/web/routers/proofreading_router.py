@@ -20,7 +20,12 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 
 from config import CFG, PATHS
-from src.proofreading.dictionary_store import get_dictionary_store
+from src.proofreading.dictionary_store import (
+    DuplicateTermError,
+    GlossaryTermRecord,
+    TermNotFoundError,
+    get_dictionary_store,
+)
 from src.proofreading.docx_proofreader import (
     export_session_docx,
     get_session_occurrences,
@@ -29,16 +34,23 @@ from src.proofreading.docx_proofreader import (
 )
 from src.utils.file_guard import save_upload_file_safely
 from src.web.schemas import (
+    ProofreadingBackupStatusResponse,
     ProofreadingCategoriesResponse,
     ProofreadingCategoryItem,
+    ProofreadingCrossCategoryWarning,
+    ProofreadingDuplicateCheckResponse,
     ProofreadingExportRequest,
     ProofreadingExportResponse,
     ProofreadingImportConflictItem,
     ProofreadingOccurrencesPageResponse,
     ProofreadingRescanResponse,
     ProofreadingScanResponse,
+    ProofreadingTermCreateRequest,
+    ProofreadingTermDeleteResponse,
     ProofreadingTermItem,
+    ProofreadingTermMutationResponse,
     ProofreadingTermSearchResponse,
+    ProofreadingTermUpdateRequest,
 )
 
 router = APIRouter(prefix="/api/proofreading", tags=["proofreading"])
@@ -112,6 +124,21 @@ async def rescan_proofreading_dictionaries() -> ProofreadingRescanResponse:
     )
 
 
+def _to_term_item(t: GlossaryTermRecord) -> ProofreadingTermItem:
+    return ProofreadingTermItem(
+        id=t.id,
+        category_id=t.category_id,
+        category_name=t.category_name,
+        source_term=t.source_term,
+        normalized_key=t.normalized_key,
+        target_term=t.target_term,
+        action_type=t.action_type,
+        note=t.note,
+        updated_by_label=t.updated_by_label,
+        updated_at=t.updated_at,
+    )
+
+
 @router.get("/terms", response_model=ProofreadingTermSearchResponse)
 async def search_proofreading_terms(
     q: str = "",
@@ -119,7 +146,7 @@ async def search_proofreading_terms(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
 ) -> ProofreadingTermSearchResponse:
-    """Read-only search across all seeded glossary terms."""
+    """Search across all seeded glossary terms."""
     store = get_dictionary_store()
     store.ensure_seeded()
     total, items = store.search_terms(
@@ -132,21 +159,155 @@ async def search_proofreading_terms(
         total=total,
         limit=limit,
         offset=offset,
-        items=[
-            ProofreadingTermItem(
-                id=t.id,
-                category_id=t.category_id,
-                category_name=t.category_name,
-                source_term=t.source_term,
-                normalized_key=t.normalized_key,
-                target_term=t.target_term,
-                action_type=t.action_type,
-                note=t.note,
-                updated_by_label=t.updated_by_label,
-                updated_at=t.updated_at,
+        items=[_to_term_item(t) for t in items],
+    )
+
+
+@router.get("/terms/check-duplicate", response_model=ProofreadingDuplicateCheckResponse)
+async def check_duplicate_proofreading_term(
+    q: str = "",
+    exclude_term_id: Optional[int] = Query(None, ge=1),
+) -> ProofreadingDuplicateCheckResponse:
+    """Check across all categories for matching `source_term` or OpenCC `normalized_key`."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    norm_key, matches = store.check_duplicates(q, exclude_term_id=exclude_term_id)
+    return ProofreadingDuplicateCheckResponse(
+        query=q.strip(),
+        normalized_key=norm_key,
+        matches=[_to_term_item(m) for m in matches],
+    )
+
+
+@router.post("/terms", response_model=ProofreadingTermMutationResponse)
+async def create_proofreading_term(req: ProofreadingTermCreateRequest) -> ProofreadingTermMutationResponse:
+    """Create a glossary term inside SQLite and queue non-blocking CSV backup."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    try:
+        res = store.create_term(
+            req.category_id,
+            req.source_term,
+            req.target_term,
+            action_type=req.action_type,
+            note=req.note,
+            updated_by_label=req.updated_by_label,
+        )
+    except TermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DuplicateTermError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return ProofreadingTermMutationResponse(
+        term=_to_term_item(res.term),
+        cross_category_warnings=[
+            ProofreadingCrossCategoryWarning(
+                term_id=w.term_id,
+                category_id=w.category_id,
+                category_name=w.category_name,
+                source_term=w.source_term,
+                target_term=w.target_term,
+                action_type=w.action_type,
             )
-            for t in items
+            for w in res.cross_category_warnings
         ],
+        backup_mode=res.backup_mode,
+        nas_sync_status=res.nas_sync_status,
+    )
+
+
+@router.put("/terms/{term_id}", response_model=ProofreadingTermMutationResponse)
+async def update_proofreading_term(
+    term_id: int,
+    req: ProofreadingTermUpdateRequest,
+) -> ProofreadingTermMutationResponse:
+    """Update a glossary term inside SQLite and queue non-blocking CSV backup."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    try:
+        res = store.update_term(
+            term_id,
+            req.category_id,
+            req.source_term,
+            req.target_term,
+            action_type=req.action_type,
+            note=req.note,
+            updated_by_label=req.updated_by_label,
+        )
+    except TermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DuplicateTermError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    return ProofreadingTermMutationResponse(
+        term=_to_term_item(res.term),
+        cross_category_warnings=[
+            ProofreadingCrossCategoryWarning(
+                term_id=w.term_id,
+                category_id=w.category_id,
+                category_name=w.category_name,
+                source_term=w.source_term,
+                target_term=w.target_term,
+                action_type=w.action_type,
+            )
+            for w in res.cross_category_warnings
+        ],
+        backup_mode=res.backup_mode,
+        nas_sync_status=res.nas_sync_status,
+    )
+
+
+@router.delete("/terms/{term_id}", response_model=ProofreadingTermDeleteResponse)
+async def delete_proofreading_term(term_id: int) -> ProofreadingTermDeleteResponse:
+    """Delete a glossary term inside SQLite and queue non-blocking CSV backup."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    try:
+        res = store.delete_term(term_id)
+    except TermNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return ProofreadingTermDeleteResponse(
+        deleted_term_id=res.deleted_term_id,
+        category_id=res.category_id,
+        backup_mode=res.backup_mode,
+        nas_sync_status=res.nas_sync_status,
+    )
+
+
+@router.get("/backup/status", response_model=ProofreadingBackupStatusResponse)
+async def get_proofreading_backup_status() -> ProofreadingBackupStatusResponse:
+    """Inspect current CSV backup mode (`local_backup` vs `nas`) and pending queue."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    summary = store.get_backup_status()
+    return ProofreadingBackupStatusResponse(
+        backup_mode=summary.backup_mode,
+        nas_configured=summary.nas_configured,
+        pending_categories=summary.pending_categories,
+        synced_categories=summary.synced_categories,
+        last_exported_at=summary.last_exported_at,
+        last_error=summary.last_error,
+    )
+
+
+@router.post("/backup/sync", response_model=ProofreadingBackupStatusResponse)
+async def sync_proofreading_backups(force_all: bool = Query(False)) -> ProofreadingBackupStatusResponse:
+    """Flush pending category CSV backups (or all categories when `force_all=true`)."""
+    store = get_dictionary_store()
+    store.ensure_seeded()
+    summary = store.sync_pending_backups(force_all=force_all)
+    return ProofreadingBackupStatusResponse(
+        backup_mode=summary.backup_mode,
+        nas_configured=summary.nas_configured,
+        pending_categories=summary.pending_categories,
+        synced_categories=summary.synced_categories,
+        last_exported_at=summary.last_exported_at,
+        last_error=summary.last_error,
     )
 
 

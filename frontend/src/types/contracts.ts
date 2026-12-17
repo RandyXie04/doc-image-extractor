@@ -418,6 +418,66 @@ export interface ProofreadingExportResponse {
   readonly track_changes_enabled: boolean;
 }
 
+export interface ProofreadingTermCreateRequest {
+  readonly category_id: string;
+  readonly source_term: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+  readonly note: string;
+  readonly updated_by_label: string;
+}
+
+export interface ProofreadingTermUpdateRequest {
+  readonly category_id: string;
+  readonly source_term: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+  readonly note: string;
+  readonly updated_by_label: string;
+}
+
+export interface ProofreadingCrossCategoryWarning {
+  readonly term_id: number;
+  readonly category_id: string;
+  readonly category_name: string;
+  readonly source_term: string;
+  readonly target_term: string;
+  readonly action_type: "replace" | "flag_review" | "replace_and_flag";
+}
+
+export interface ProofreadingTermMutationResponse {
+  readonly status: "success";
+  readonly term: ProofreadingTermItem;
+  readonly cross_category_warnings?: ProofreadingCrossCategoryWarning[];
+  readonly backup_mode: "nas" | "local_backup";
+  readonly nas_sync_status: string;
+}
+
+export interface ProofreadingTermDeleteResponse {
+  readonly status: "success";
+  readonly deleted_term_id: number;
+  readonly category_id: string;
+  readonly backup_mode: "nas" | "local_backup";
+  readonly nas_sync_status: string;
+}
+
+export interface ProofreadingDuplicateCheckResponse {
+  readonly status: "success";
+  readonly query: string;
+  readonly normalized_key: string;
+  readonly matches?: ProofreadingTermItem[];
+}
+
+export interface ProofreadingBackupStatusResponse {
+  readonly status: "success";
+  readonly backup_mode: "nas" | "local_backup";
+  readonly nas_configured: boolean;
+  readonly pending_categories?: string[];
+  readonly synced_categories?: string[];
+  readonly last_exported_at: string | null;
+  readonly last_error: string | null;
+}
+
 export interface ParagraphLayoutContract {
   readonly type: "paragraph" | "caption" | "table_caption";
   readonly page_num: number;

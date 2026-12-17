@@ -599,3 +599,151 @@
         transition: none;
     }
 }
+
+/* P3 Online Dictionary CRUD, Backup Status & Delete Confirmation Dialog */
+.pr-backup-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.55rem 0.75rem;
+    margin-bottom: 0.85rem;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface-2);
+}
+
+.pr-backup-bar.is-pending {
+    border-color: var(--warning-orange);
+    background: var(--warning-soft);
+}
+
+.pr-backup-bar .btn {
+    min-height: 44px;
+}
+
+.pr-crud-form {
+    margin-bottom: 0.9rem;
+}
+
+.pr-crud-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem;
+    margin-bottom: 0.75rem;
+}
+
+@media (max-width: 640px) {
+    .pr-crud-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+.pr-crud-grid .field-label {
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.pr-crud-grid select {
+    width: 100%;
+    min-height: 44px;
+    padding: 0.45rem 0.65rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font-size: 0.9rem;
+    font-family: inherit;
+    box-sizing: border-box;
+}
+
+.pr-crud-full {
+    grid-column: 1 / -1;
+}
+
+.pr-crud-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.pr-crud-actions .btn,
+.pr-crud-actions .btn[hidden] {
+    min-height: 44px;
+}
+
+.pr-crud-actions .btn[hidden] {
+    display: none;
+}
+
+.pr-dup-list {
+    list-style: none;
+    margin: 0.4rem 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+}
+
+.pr-dup-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.4rem;
+    padding: 0.35rem 0.5rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+}
+
+.pr-dup-row .btn,
+.pr-dict-item-actions .btn {
+    min-height: 44px;
+}
+
+.pr-dict-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.45rem;
+}
+
+.btn-danger {
+    background: var(--danger);
+    color: var(--danger-fg);
+    border: 1px solid var(--danger);
+}
+
+.pr-dialog {
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-modal);
+    max-width: 440px;
+    width: calc(100vw - 2rem);
+}
+
+.pr-dialog::backdrop {
+    background: var(--overlay-processing);
+}
+
+.pr-dialog-box {
+    padding: 1.25rem;
+}
+
+.pr-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+}
+
+.pr-dialog-actions .btn {
+    min-height: 44px;
+}

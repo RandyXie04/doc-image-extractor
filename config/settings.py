@@ -38,6 +38,7 @@ class _Paths:
     app_db_path:    Path = _PROJECT_ROOT / "data" / "app.db"
     dictionaries_dir: Path = _PROJECT_ROOT / "data" / "dictionaries"
     seed_dictionaries_dir: Path = _PROJECT_ROOT / "data" / "dictionaries" / "seed_csv"
+    dictionary_backups_dir: Path = _PROJECT_ROOT / "data" / "dictionaries" / "backups"
     scratch_dir:    Path = _PROJECT_ROOT / "scratch"
     config_dir:     Path = _PROJECT_ROOT / "config"
     output_dir:     Path = _PROJECT_ROOT / "data" / "03_output"
@@ -213,6 +214,7 @@ class _Config:
     auth_password:        str   = field(default_factory=lambda: os.getenv("AUTH_PASSWORD", ""))
     allowed_origins:      list  = field(default_factory=lambda: [x.strip() for x in os.getenv("ALLOWED_ORIGINS", "").split(",") if x.strip()])
     proofreading_nas_dict_dir: str = field(default_factory=lambda: os.getenv("PROOFREADING_NAS_DICT_DIR", "").strip())
+    proofreading_nas_backup_dir: str = field(default_factory=lambda: os.getenv("PROOFREADING_NAS_BACKUP_DIR", "").strip())
     
     def get_hardware_profile(self) -> dict:
         import json

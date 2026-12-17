@@ -33,6 +33,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     const reviewPane = new ReviewPaneController();
     const dictionaryPanel = new DictionaryPanelController({
         onCategoriesChanged: loadAndRenderCategories,
+        onTermMutated: async ({ rescan }) => {
+            await loadAndRenderCategories();
+            await dictionaryPanel.refreshSearch();
+            if (rescan && (selectedFile || activeOcrStem)) {
+                await runScan({ preserveExclusions: true });
+            }
+        },
     });
 
     /**
@@ -78,6 +85,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 return;
             }
 
+            const checkedSet = new Set(getSelectedCategoryIds());
+            const hasPrevRender = categoryListEl.querySelectorAll('input[type="checkbox"]').length > 0;
+
             categoryListEl.innerHTML = '';
             loadedCategories.forEach((cat, idx) => {
                 const chipId = `pr-cat-chk-${idx}`;
@@ -89,7 +99,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 chk.type = 'checkbox';
                 chk.id = chipId;
                 chk.value = cat.id;
-                chk.checked = Boolean(cat.is_default_checked);
+                chk.checked = hasPrevRender ? checkedSet.has(cat.id) : Boolean(cat.is_default_checked);
 
                 const nameSpan = document.createElement('span');
                 nameSpan.textContent = cat.name;
@@ -118,7 +128,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         return Array.from(inputs).map((el) => /** @type {HTMLInputElement} */ (el).value);
     }
 
-    async function runScan() {
+    /**
+     * @param {{ preserveExclusions?: boolean }} [options]
+     */
+    async function runScan(options = {}) {
         if (!selectedFile && !activeOcrStem) {
             setStatus('請先上傳 .docx 檔案，或由「全自動整稿」一鍵帶入。');
             if (window.toolbox && typeof window.toolbox.notify === 'function') {
@@ -129,6 +142,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (scanBtn) scanBtn.disabled = true;
         setStatus('正在執行 OpenCC 轉換與社內字庫比對…');
 
+        const preserved = options.preserveExclusions && reviewPane.scanData
+            ? reviewPane.getExcludedState()
+            : null;
+
         try {
             const scanResult = await scanDocument({
                 file: selectedFile,
@@ -136,7 +153,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 openccEnabled: Boolean(openccToggle && openccToggle.checked),
                 categoryIds: getSelectedCategoryIds(),
             });
-            reviewPane.setScanResult(scanResult);
+            reviewPane.setScanResult(scanResult, preserved);
             setStatus(`掃描完成：發現 ${scanResult.total_groups} 組詞條（共 ${scanResult.total_occurrences} 處）`);
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -186,11 +203,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
 
     if (scanBtn) {
-        scanBtn.addEventListener('click', runScan);
+        scanBtn.addEventListener('click', () => runScan());
     }
 
     await loadAndRenderCategories();
     await dictionaryPanel.refreshSearch();
+    await dictionaryPanel.refreshBackupStatus();
 
     const params = new URLSearchParams(window.location.search);
     const stemParam = (params.get('stem') || '').trim();
